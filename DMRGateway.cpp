@@ -140,6 +140,20 @@ int main(int argc, char** argv)
 	return ret;
 }
 
+// Values of m_lockedNet that are not a DMR network index
+static const int LOCK_NONE = -1;
+static const int LOCK_XLX  = -2;
+
+// Only voice moves the network lock: radios send position reports and
+// text messages by themselves, and those must not change what is heard.
+static bool isVoice(const CDMRData& data)
+{
+	unsigned char type = data.getDataType();
+
+	return type == DT_VOICE_PI_HEADER || type == DT_VOICE_LC_HEADER || type == DT_TERMINATOR_WITH_LC ||
+		type == DT_VOICE_SYNC || type == DT_VOICE;
+}
+
 CDMRGateway::CDMRGateway(const std::string& confFile) :
 m_conf(confFile),
 m_id(0U),
@@ -183,6 +197,8 @@ m_gpsd(nullptr),
 m_networkEnabled(nullptr),
 m_networkXlxEnabled(false),
 m_trunkingEnabled(false),
+m_lockEnabled(false),
+m_lockedNet(-1),
 m_remoteControl(nullptr)
 {
 	CUDPSocket::startup();
@@ -410,6 +426,8 @@ int CDMRGateway::run()
 	unsigned int netTimeout = m_conf.getNetTimeout();
 
 	CTimer* timer[3U];
+	startLock(m_conf.getStartNet());
+
 	timer[1U] = new CTimer(1000U);
 	timer[2U] = new CTimer(1000U);
 
@@ -528,6 +546,8 @@ int CDMRGateway::run()
 				m_xlxRewrite->process(data, false);
 				if (m_networkXlxEnabled) {
 					m_xlxNetwork->write(data);
+					if (isVoice(data))
+						selectNetwork(LOCK_XLX);
 				}
 				m_extStatus[slotNo].m_status = DMRGW_STATUS::XLXREFLECTOR;
 				timer[slotNo]->setTimeout(rfTimeout);
@@ -535,6 +555,9 @@ int CDMRGateway::run()
 			} else if ((dstId <= (m_xlxBase + 26U) || dstId == (m_xlxBase + 1000U)) && flco == FLCO::USER_USER && slotNo == m_xlxSlot && dstId >= m_xlxBase && m_xlxUserControl) {
 				dstId += 4000U;
 				dstId -= m_xlxBase;
+
+				if (m_networkXlxEnabled && isVoice(data))
+					selectNetwork(LOCK_XLX);
 
 				if (dstId != m_xlxReflector) {
 					if (dstId == 4000U) {
@@ -587,6 +610,9 @@ int CDMRGateway::run()
 				snprintf(dstIdBuf, sizeof(dstIdBuf), "%03u", dstId);
 				if (std::string(dstIdBuf) != m_xlxNumber)
 					linkXLX(dstIdBuf);
+
+				if (m_networkXlxEnabled && isVoice(data))
+					selectNetwork(LOCK_XLX);
 			} else {
 				unsigned int slotNo = data.getSlotNo();
 				unsigned int srcId  = data.getSrcId();
@@ -630,7 +656,13 @@ int CDMRGateway::run()
 
 						if (result == PROCESS_RESULT::MATCHED) {
 							slotNo = data.getSlotNo();
-							if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
+							bool voice = isVoice(data);
+							if (m_lockEnabled && voice)
+								selectNetwork((int)i);
+							if (m_lockEnabled && !voice) {
+								rewrite(m_dmrSrcRewrites[i], data, trace);
+								m_dmrNetworks[i]->write(data);
+							} else if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
 									m_extStatus[slotNo].m_status == DMRGW_STATUS::DMRNETWORK &&
 									m_extStatus[slotNo].m_dmrNetwork == i)
 							) {
@@ -661,7 +693,13 @@ int CDMRGateway::run()
 
 						if (result == PROCESS_RESULT::MATCHED) {
 							slotNo = data.getSlotNo();
-							if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
+							bool voice = isVoice(data);
+							if (m_lockEnabled && voice)
+								selectNetwork((int)i);
+							if (m_lockEnabled && !voice) {
+								rewrite(m_dmrSrcRewrites[i], data, trace);
+								m_dmrNetworks[i]->write(data);
+							} else if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
 									m_extStatus[slotNo].m_status == DMRGW_STATUS::DMRNETWORK &&
 									m_extStatus[slotNo].m_dmrNetwork == i)
 							) {
@@ -683,7 +721,7 @@ int CDMRGateway::run()
 
 		if (m_networkXlxEnabled && (m_xlxNetwork != nullptr)) {
 			ret = m_xlxNetwork->read(data);
-			if (ret) {
+			if (ret && isSelected(LOCK_XLX)) {
 				if (m_extStatus[m_xlxSlot].m_status == DMRGW_STATUS::NONE ||
 					m_extStatus[m_xlxSlot].m_status == DMRGW_STATUS::XLXREFLECTOR
 				) {
@@ -738,7 +776,10 @@ int CDMRGateway::run()
 						}
 					}
 
-					if (rewritten) {
+					if (rewritten && !isSelected((int)i)) {
+						if (trace)
+							LogDebug("Rule Trace,\tnetwork %u is not selected, ignored", i + 1);
+					} else if (rewritten) {
 						// Check that the rewritten slot is free to use.
 						slotNo = data.getSlotNo();
 						if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
@@ -771,7 +812,7 @@ int CDMRGateway::run()
 
 		if (m_networkXlxEnabled && (m_xlxVoice != nullptr)) {
 			ret = m_xlxVoice->read(data);
-			if (ret) {
+			if (ret && isSelected(LOCK_XLX)) {
 				m_repeater->write(data);
 				m_extStatus[m_xlxSlot].m_status = DMRGW_STATUS::XLXREFLECTOR;
 				timer[m_xlxSlot]->setTimeout(netTimeout);
@@ -1408,6 +1449,47 @@ unsigned int CDMRGateway::getConfig(const std::string& name, unsigned char* buff
 	LogInfo("%s: configuration message: %s", name.c_str(), buffer);
 
 	return (unsigned int)::strlen((char*)buffer);
+}
+
+void CDMRGateway::startLock(unsigned int startNet)
+{
+	if (startNet == 0U)
+		return;
+
+	m_lockEnabled = true;
+
+	for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
+		if (m_conf.getDMRNetworkNumber(i) == startNet && m_dmrNetworks[i] != nullptr) {
+			m_lockedNet = (int)i;
+			LogMessage("Network lock is on, starting on [DMR Network %u] %s", startNet, m_dmrName[i].c_str());
+			return;
+		}
+	}
+
+	LogWarning("Network lock is on, but StartNet=%u is not an enabled network: nothing is heard until you key one", startNet);
+}
+
+void CDMRGateway::selectNetwork(int net)
+{
+	if (!m_lockEnabled || net == m_lockedNet)
+		return;
+
+	m_lockedNet = net;
+
+	// Release any slot still held by another network
+	for (unsigned int slotNo = 1U; slotNo < 3U; slotNo++) {
+		m_extStatus[slotNo].m_status = DMRGW_STATUS::NONE;
+	}
+
+	if (net == LOCK_XLX)
+		LogMessage("Network lock: now on XLX");
+	else
+		LogMessage("Network lock: now on %s", m_dmrName[net].c_str());
+}
+
+bool CDMRGateway::isSelected(int net) const
+{
+	return !m_lockEnabled || net == m_lockedNet;
 }
 
 void CDMRGateway::processRadioPosition()

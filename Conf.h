@@ -70,6 +70,7 @@ struct CIdRewriteStruct {
 };
 
 struct CDMRNetConfStruct {
+	unsigned int   m_number;
 	bool           m_enabled;
 	std::string    m_name;
 	unsigned int   m_id;
@@ -102,6 +103,8 @@ public:
 	unsigned int getId() const;
 	bool         getDaemon() const;
 	bool         getTrunkingEnabled() const;
+	unsigned int getStartNet() const;
+	unsigned int getDMRNetworkNumber(unsigned int index) const;
 	unsigned int getRFTimeout() const;
 	std::vector<unsigned int> getRFDropPC() const;
 	unsigned int getNetTimeout() const;
@@ -206,6 +209,7 @@ private:
 	unsigned int m_id;
 	bool         m_daemon;
 	bool         m_trunkingEnabled;
+	unsigned int m_startNet;
 	std::string  m_rptAddress;
 	unsigned short m_rptPort;
 	std::string  m_localAddress;

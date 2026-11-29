@@ -104,6 +104,8 @@ private:
 	bool*                  m_networkEnabled;
 	bool                   m_networkXlxEnabled;
 	bool                   m_trunkingEnabled;
+	bool                   m_lockEnabled;
+	int                    m_lockedNet;
 	CRemoteControl*        m_remoteControl;
 
 	bool createMMDVM();
@@ -122,6 +124,11 @@ private:
 
 	void processRadioPosition();
 	void processTalkerAlias();
+
+	// Network lock ([General] StartNet)
+	void startLock(unsigned int startNet);
+	void selectNetwork(int net);
+	bool isSelected(int net) const;
 	void createAPRS();
 	void processDynamicTGControl(const std::string& command);
 	void remoteControl(const std::string& command);

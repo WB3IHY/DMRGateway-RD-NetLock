@@ -1,7 +1,11 @@
 #!/bin/sh
 # DMRGateway-RD-NetLock setup for Pi-Star OS (the Alpine based release).
 #
-# Builds the gateway on the hotspot, writes the network rules and installs it.
+# Set up your DMR networks (server, ID, password) on the dashboard first. This
+# script builds the gateway on the hotspot, gives each network a dialing prefix,
+# sets the network the lock starts on, and installs it. It never asks for or
+# changes passwords, and does not add or remove networks.
+#
 # The numbering modes and rules follow VE3RD's GWConfig.sh
 # (https://github.com/ve3rd/DMRGateway-6).
 #
@@ -22,7 +26,6 @@ INI=/etc/dmrclients/DMRGateway.ini
 HOSTINI=/etc/mmdvmhost/MMDVM-Host.ini
 HOME_DIR=/home/pi-star/netlock           # on /data, survives upgrades
 BUILD_DEPS="build-base mosquitto-dev gpsd-dev nlohmann-json mosquitto-clients"
-NETS="1 2 4 5 6"                         # 3 was the YSF cross-over; the dashboard uses 77
 
 say()  { printf '%s\n' "$*" >&2; }
 die()  { say ""; say "ERROR: $*"; exit 1; }
@@ -43,15 +46,6 @@ yesno() {   # yesno "question" y|n  -> exit status
 	done
 }
 
-secret() {  # read a password without showing it
-	printf '%s: ' "$1" >&2
-	stty -echo 2>/dev/null || true
-	IFS= read -r a || a=""
-	stty echo 2>/dev/null || true
-	printf '\n' >&2
-	printf '%s' "$a"
-}
-
 # ini_get FILE SECTION KEY -> raw value of the first match
 ini_get() {
 	awk -v s="[$2]" -v k="$3" '
@@ -61,156 +55,195 @@ ini_get() {
 	' "$1"
 }
 
-# Section number of the network whose address contains $2, if any.
-find_net() {
-	awk -v want="$2" '
+# The enabled DMR networks, one section number a line, in file order. Numbers
+# from 70 up are the dashboard's own cross-mode links.
+networks() {
+	awk '
+		function out() { if (n != "" && n < 70 && on) print n }
 		{ sub(/\r$/, "") }
-		/^\[/ { n = ""; if ($0 ~ /^\[DMR Network [0-9]+\]$/) { n = $3; sub(/\]/, "", n) } }
-		n != "" && /^Address=/ && index(tolower($0), want) { print n; exit }
+		/^\[/ { out(); n = ""; on = 0
+			if ($0 ~ /^\[DMR Network [0-9]+\]$/) { n = $3; sub(/\]/, "", n); n += 0 } }
+		/^Enabled=1/ { on = 1 }
+		END { out() }
 	' "$1"
 }
 
-net_label() {
-	case "$1" in
-		1) echo "BrandMeister" ;;
-		2) echo "DMR+" ;;
-		4) echo "TGIF" ;;
-		5) echo "MNet" ;;
-		6) echo "another network" ;;
+# The dialing prefix a network's rules use now, as "mode prefix".
+current_prefix() {
+	awk -v s="[DMR Network $2]" '
+		{ sub(/\r$/, "") }
+		/^\[/ { on = ($0 == s) }
+		on && /^TGRewrite[0-9]*=2,1[1-6]000001,2,1,/ { split($0, a, ","); print 8, substr(a[2], 2, 1); exit }
+		on && /^TGRewrite[0-9]*=2,[1-9]000001,2,1,/  { split($0, a, ","); print 7, substr(a[2], 1, 1); exit }
+	' "$1"
+}
+
+# The usual prefix for a well known server.
+usual_prefix() {
+	case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+		*brandmeister*) echo 1 ;;
+		*dmrplus*|*ipsc2*|209.226.17.178) echo 2 ;;
+		*tgif*) echo 4 ;;
+		*mnet*) echo 5 ;;
 	esac
 }
 
-# name|address|port|address keyword
-net_defaults() {
+# A starting name for a network that has none, from its server address.
+suggest_name() {
 	case "$1" in
-		1) echo "BrandMeister|3102.master.brandmeister.network|62031|brandmeister" ;;
-		2) echo "DMR+|209.226.17.178|55555|209.226.17.178" ;;
-		4) echo "TGIF_Network|tgif.network|62031|tgif.network" ;;
-		5) echo "MNet|mnetdmr.com|62031|mnet" ;;
-		6) echo "Network_6||62031|" ;;
+		*brandmeister*) echo BrandMeister ;;
+		*tgif*) echo TGIF_Network ;;
+		*mnet*) echo MNet ;;
+		*) echo "Network_$2" ;;
 	esac
 }
 
-# Ask about one network and write its section to stdout.
-network_section() {
-	n=$1 ini=$2 mode=$3 call=$4 dmrid=$5 hs=$6
-	IFS='|' read -r name addr port word <<EOF
-$(net_defaults "$n")
-EOF
-	old=""
-	[ -n "$word" ] && old=$(find_net "$ini" "$word")
-	[ -z "$old" ] && [ "$n" = 6 ] && [ -n "$(ini_get "$ini" "DMR Network 6" Address)" ] && old=6
-
-	say ""
-	def=n; [ -n "$old" ] && def=y
-	yesno "Network $n: use $(net_label "$n")?" "$def" || return 0
-
-	id="$dmrid$hs$n" pass="" opts="" loc=1
-	if [ -n "$old" ]; then
-		sec="DMR Network $old"
-		v=$(ini_get "$ini" "$sec" Name);     [ -n "$v" ] && name=$v
-		v=$(ini_get "$ini" "$sec" Address);  [ -n "$v" ] && addr=$v
-		v=$(ini_get "$ini" "$sec" Port);     [ -n "$v" ] && port=$v
-		v=$(ini_get "$ini" "$sec" Id);       [ -n "$v" ] && id=$v
-		v=$(ini_get "$ini" "$sec" Location); [ -n "$v" ] && loc=$v
-		pass=$(ini_get "$ini" "$sec" Password)
-		opts=$(ini_get "$ini" "$sec" Options)
-	fi
-	case "$addr" in *mnet.hopto.org*) addr=mnetdmr.com ;; esac   # MNet moved
-
-	name=$(ask "  Name (no spaces)" "$name")
-	addr=$(ask "  Server address" "$addr")
-	[ -n "$addr" ] || die "network $n needs a server address"
-	port=$(ask "  Port" "$port")
-	id=$(ask "  ID to log in with" "$id")
-	if [ -n "$pass" ]; then
-		new=$(secret "  Password (Enter keeps the current one)")
-	else
-		new=$(secret "  Password")
-		[ -n "$new" ] || die "network $n needs a password"
-	fi
-	[ -n "$new" ] && pass="\"$new\""
-	opts=$(ask "  Options line (usually empty)" "$opts")
-
-	printf '[DMR Network %s]\nEnabled=1\nName=%s\nId=%s\nAddress=%s\nPort=%s\n' "$n" "$name" "$id" "$addr" "$port"
-	printf 'Password=%s\nLocation=%s\nDebug=0\n' "$pass" "$loc"
-	[ -n "$opts" ] && printf 'Options=%s\n' "$opts"
-
-	if [ "$mode" = 8 ]; then
-		printf 'TGRewrite0=2,1%s000001,2,1,999999\n' "$n"
+# The rules for one network: mode, prefix, section number, callsign.
+rules() {
+	if [ "$1" = 8 ]; then
+		printf 'TGRewrite0=2,1%s000001,2,1,999999\n' "$2"
 		printf 'TGRewrite1=2,1000001,2,1000001,5599999\n'
-		if [ "$n" = 1 ]; then
-			printf 'PCRewrite1=2,1,2,1,9999999\n'
+		if [ "$3" = 1 ]; then
+			printf 'PCRewrite1=2,1,2,1,9999999\n'      # the main network takes other private calls
 		else
-			printf 'PCRewrite0=2,1%s000001,2,1,999999\n' "$n"
+			printf 'PCRewrite0=2,1%s000001,2,1,999999\n' "$2"
 		fi
-		printf 'SrcRewrite0=2,1,2,%s,9999999\n' "$call"
+		printf 'SrcRewrite0=2,1,2,%s,9999999\n' "$4"
 	else
-		printf 'TGRewrite0=2,%s000001,2,1,999999\n' "$n"
-		printf 'PCRewrite0=2,%s000001,2,1,999999\n' "$n"
-		printf 'SrcRewrite0=2,1,2,%s,999999\n' "$call"
+		printf 'TGRewrite0=2,%s000001,2,1,999999\n' "$2"
+		printf 'PCRewrite0=2,%s000001,2,1,999999\n' "$2"
+		printf 'SrcRewrite0=2,1,2,%s,999999\n' "$4"
 	fi
-	# Numbers with no prefix go to network 1
-	[ "$n" = 1 ] && printf 'PassAllTG=2\nPassAllPC=2\n'
-	printf '\n'
 }
 
 # configure OLD_INI HOST_INI NEW_INI
 configure() {
 	ini=$1 host=$2 out=$3
 	call=$(ini_get "$host" General Callsign)
-	dmrid=$(ini_get "$host" General Id | cut -c1-7)
-	[ -n "$call" ] && [ -n "$dmrid" ] || die "no Callsign and Id in $host: finish the dashboard setup first"
-	say "Callsign $call, DMR ID $dmrid"
+	[ -n "$call" ] || die "no Callsign in $host: finish the dashboard setup first"
+	nets=$(networks "$ini")
+	[ -n "$nets" ] || die "no DMR network is enabled: set up your networks on the dashboard first"
 
-	hs=$(ask "Hotspot number, 0-9 (use 0 unless you have several)" 0)
-	case "$hs" in [0-9]) ;; *) die "the hotspot number is one digit" ;; esac
+	say "Your DMR networks, as set up on the dashboard:"
+	defmode=8
+	for n in $nets; do
+		name=$(ini_get "$ini" "DMR Network $n" Name)
+		say "  $n  ${name:-(no name)}  $(ini_get "$ini" "DMR Network $n" Address)"
+		case "$(current_prefix "$ini" "$n")" in "7 "*) defmode=7 ;; esac
+	done
 
 	say ""
 	say "Numbering mode:"
-	say "  8  key 14031665 for TG 31665 on network 4"
-	say "  7  key 4031665 for TG 31665 on network 4"
-	mode=$(ask "Mode" 8)
-	case "$mode" in 7|8) ;; *) die "the mode is 7 or 8" ;; esac
-
-	sections="$WORK/sections"
-	: > "$sections"
-	for n in $NETS; do
-		network_section "$n" "$ini" "$mode" "$call" "$dmrid" "$hs" >> "$sections"
-	done
-	chosen=$(sed -n 's/^\[DMR Network \([0-9]*\)\]$/\1/p' "$sections" | tr '\n' ' ')
-	[ -n "$chosen" ] || die "no network chosen"
-	case " $chosen" in
-		*" 1 "*) ;;
-		*) say ""; say "Note: without network 1, numbers with no prefix go nowhere." ;;
-	esac
-	[ "$mode" = 8 ] && case " $chosen" in
-		*" 6 "*) say "Note: radios stop at 16777215, so network 6 reaches talkgroups up to 777215 only." ;;
-	esac
+	say "  8  key 14031665 for TG 31665 on the network with prefix 4 (prefixes 1-6)"
+	say "  7  key 4031665 for TG 31665 on the network with prefix 4 (prefixes 1-9)"
+	mode=$(ask "Mode" "$defmode")
+	case "$mode" in 8) max=6 ;; 7) max=9 ;; *) die "the mode is 7 or 8" ;; esac
 
 	say ""
-	say "The network lock hears one network at a time. Chosen: $chosen"
-	def=$(ini_get "$ini" General StartNet)
-	case " 0 $chosen" in *" $def "*) ;; *) def=${chosen%% *} ;; esac
-	[ -n "$def" ] || def=${chosen%% *}
-	start=$(ask "Network to start on (0 = lock off)" "$def")
-	case " 0 $chosen" in *" $start "*) ;; *) die "network $start is not one of: $chosen" ;; esac
+	say "Give each network a prefix. Its rewrite rules are replaced (catch-all"
+	say "PassAll lines are kept). Answer - to leave a network exactly as it is."
 
-	# Keep everything else; replace sections 1,2,4,5,6 and set StartNet.
-	awk -v start="$start" -v sections="$sections" '
-		function put(  l) { if (done) return; while ((getline l < sections) > 0) print l; done = 1 }
+	: > "$WORK/choices"          # section number|prefix|name
+	used=" "
+	for n in $nets; do
+		sec="DMR Network $n"
+		name=$(ini_get "$ini" "$sec" Name)
+		addr=$(ini_get "$ini" "$sec" Address)
+		cur=$(current_prefix "$ini" "$n")
+		def=${cur#* }
+		[ -n "$def" ] || def=$(usual_prefix "$addr")
+		case "$def" in [1-9]) ;; *) def=- ;; esac
+		[ "$def" != - ] && [ "$def" -gt "$max" ] && def=-
+		case "$used" in *" $def "*) def=- ;; esac
+
+		say ""
+		while :; do
+			p=$(ask "Prefix for ${name:-$addr}" "$def") || exit 1
+			case "$p" in
+				-) break ;;
+				[1-9]) ;;
+				*) say "  One digit, or - to leave it alone."; continue ;;
+			esac
+			[ "$p" -le "$max" ] || { say "  Mode $mode has prefixes 1-$max only."; continue; }
+			case "$used" in *" $p "*) say "  Prefix $p is already taken."; continue ;; esac
+			break
+		done
+		if [ "$p" != - ]; then
+			used="$used$p "
+			# StartNet finds a network by name, so each one needs a name
+			if [ -z "$name" ]; then
+				name=$(ask "  This network has no name. Name it" "$(suggest_name "$addr" "$p")")
+				name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9_+.-' '_')
+			fi
+		fi
+		printf '%s|%s|%s\n' "$n" "$p" "$name" >> "$WORK/choices"
+	done
+	[ "$used" != " " ] || die "no network was given a prefix; nothing to do"
+	[ -z "$(cut -d'|' -f3 "$WORK/choices" | grep . | tr 'A-Z' 'a-z' | sort | uniq -d)" ] ||
+		die "two networks have the same name: rename one on the dashboard or in this setup"
+
+	say ""
+	say "The network lock hears one network at a time. Which should it start on?"
+	current=$(ini_get "$ini" General StartNet)
+	def=""
+	while IFS='|' read -r n p name; do
+		[ "$p" = - ] && continue
+		say "  $p  $name"
+		[ -n "$def" ] || def=$p
+		[ "$current" = "$name" ] && def=$p
+	done < "$WORK/choices"
+	[ "$current" = 0 ] && def=0
+	start=$(ask "Start on prefix (0 = lock off)" "$def")
+	startname=0
+	if [ "$start" != 0 ]; then
+		startname=$(awk -F'|' -v p="$start" '$2 == p { print $3; exit }' "$WORK/choices")
+		[ -n "$startname" ] || die "no network has prefix $start"
+	fi
+
+	# The rules to write, one file for each chosen network
+	while IFS='|' read -r n p name; do
+		[ "$p" = - ] && continue
+		rules "$mode" "$p" "$n" "$call" > "$WORK/rules.$n"
+		# The main network takes numbers that no prefix claims
+		if [ "$n" = 1 ] && ! awk '{ sub(/\r$/, "") } /^\[/ { on = ($0 == "[DMR Network 1]") }
+				on && /^PassAll/ { f = 1 } END { exit !f }' "$ini"; then
+			printf 'PassAllTG=2\nPassAllPC=2\n' >> "$WORK/rules.$n"
+		fi
+		printf '%s\n' "$name" > "$WORK/name.$n"
+	done < "$WORK/choices"
+
+	# Edit in place: only the chosen sections' rules, missing names, and StartNet
+	START="$startname" WORK="$WORK" awk '
+		function finish(  f, l) {
+			if (n != "") {
+				if (!named) { f = ENVIRON["WORK"] "/name." n; if ((getline l < f) > 0) print "Name=" l; close(f) }
+				f = ENVIRON["WORK"] "/rules." n
+				while ((getline l < f) > 0) print l
+				close(f)
+				print ""
+				n = ""
+			}
+		}
 		{ sub(/\r$/, "") }
 		/^\[/ {
-			skip = ($0 ~ /^\[DMR Network [12456]\]$/)
-			if ($0 ~ /^\[DMR Network / || $0 == "[GPSD]") put()
-			if (skip) next
+			finish()
+			if ($0 ~ /^\[DMR Network [0-9]+\]$/) {
+				x = $3; sub(/\]/, "", x)
+				f = ENVIRON["WORK"] "/rules." (x + 0)
+				if ((getline l < f) > 0) { n = x + 0; named = 0 }
+				close(f)
+			}
 			print
-			if ($0 == "[General]") print "StartNet=" start
+			if ($0 == "[General]") print "StartNet=" ENVIRON["START"]
 			next
 		}
-		skip || /^StartNet=/ { next }
+		/^StartNet=/ { next }
+		n != "" && /^(TG|PC|Type|Src|Id|TGDyn)Rewrite[0-9]*=/ { next }
+		n != "" && /^$/ { next }
+		n != "" && /^Name=./ { named = 1 }
+		n != "" && /^Name=$/ { next }
 		{ print }
-		END { put() }
+		END { finish() }
 	' "$ini" > "$out"
 	grep -q '^StartNet=' "$out" || die "no [General] section in $ini"
 }
@@ -321,9 +354,9 @@ settings were put back."
 
 	say ""
 	failed=0
-	for name in $(awk '{ sub(/\r$/, "") } /^\[/ { if (e && n != "") print n; e = 0; n = ""; d = /^\[DMR Network / }
-			d && /^Enabled=1/ { e = 1 } d && /^Name=/ { n = substr($0, 6) }
-			END { if (e && n != "") print n }' "$INI"); do
+	for n in $(networks "$INI"); do
+		name=$(ini_get "$INI" "DMR Network $n" Name)
+		[ -n "$name" ] || continue
 		if grep -qF "$name, Logged into the master successfully" "$WORK/gw.log"; then
 			say "  $name: logged in"
 		else

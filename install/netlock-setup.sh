@@ -13,6 +13,7 @@
 #   sudo sh netlock-setup.sh rebuild   build and install, keep the settings
 #   sudo sh netlock-setup.sh reinstall the same, but use the gateway built last
 #                                      time if nothing has changed
+#   sudo sh netlock-setup.sh settings  ask the questions, change only settings
 #   sudo sh netlock-setup.sh restore   put the stock gateway back
 #   sh netlock-setup.sh config DMRGateway.ini MMDVM-Host.ini
 #                                      only ask, and print the new settings
@@ -349,7 +350,7 @@ save_failure() {   # $1 = what went wrong
 	{
 		date
 		echo "$1"
-		echo "new gateway: $(version_of "$HOME_DIR/src/DMRGateway")"
+		echo "gateway tried: $(version_of "$BIN")"
 		echo "--- gateway messages ---"
 		cat "$WORK/gw.log"
 	} >"$log"
@@ -495,9 +496,14 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 	sub=$!
 	sleep 1                 # let it subscribe before the gateway starts
 
-	say "Installing and restarting the gateway..."
-	[ -n "$1" ] && put_file "$1" "$INI" 644
-	put_file "$HOME_DIR/src/DMRGateway" "$BIN" 755
+	if [ "${SETTINGS_ONLY:-0}" = 1 ]; then
+		say "Applying the settings and restarting the gateway..."
+		put_file "$1" "$INI" 644
+	else
+		say "Installing and restarting the gateway..."
+		[ -n "$1" ] && put_file "$1" "$INI" 644
+		put_file "$HOME_DIR/src/DMRGateway" "$BIN" 755
+	fi
 	why=""
 	restart_gateway || why="No new gateway process appeared within 30 seconds."
 	if [ -z "$why" ]; then
@@ -505,7 +511,7 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 		say "Waiting 40 seconds for the networks to log in..."
 		sleep 40
 		[ "$(pidof DMRGateway || true)" = "$pid" ] ||
-			why="The new gateway stopped or restarted within 40 seconds."
+			why="The gateway stopped or restarted within 40 seconds."
 	fi
 	kill $sub 2>/dev/null || true
 
@@ -517,6 +523,7 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 		say ""
 		say "The previous gateway and its settings were put back."
 		gateway_state
+		[ "${SETTINGS_ONLY:-0}" = 1 ] && die "the new settings were not applied."
 		die "the new gateway was not installed."
 	fi
 
@@ -535,11 +542,32 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 	grep -o 'Network lock is on.*' "$WORK/gw.log" | head -1 >&2 || say "Network lock is off."
 	say ""
 	if [ $failed = 0 ]; then
-		say "Done. The gateway is installed and running."
+		say "Done. The gateway is running."
 	else
-		say "The gateway is installed and running, but not every network logged in."
+		say "The gateway is running, but not every network logged in."
 	fi
 	say "Do not apply changes on the dashboard before checking they keep these settings."
+}
+
+# New prefixes, raw or start network for the gateway already installed.
+change_settings() {
+	case "$(version_of "$BIN")" in
+		*-RD) ;;
+		*) die "the stock gateway is installed, so nothing was changed.
+Put ours back first:  sudo sh netlock-setup.sh reinstall" ;;
+	esac
+	[ -f "$INI" ] || die "$INI is missing: set up DMR on the dashboard first"
+	configure "$INI" "$HOSTINI" "$WORK/new.ini"
+	if cmp -s "$INI" "$WORK/new.ini"; then
+		say ""
+		say "Your answers match the current settings: nothing to change."
+		return 0
+	fi
+	say ""
+	yesno "Apply now? The hotspot drops briefly." y || die "stopped; nothing changed"
+	need_listener
+	SETTINGS_ONLY=1
+	install_and_check "$WORK/new.ini"
 }
 
 restore() {
@@ -577,6 +605,10 @@ main() {
 			build
 			install_and_check "$WORK/new.ini"
 			;;
+		settings)
+			preflight
+			change_settings
+			;;
 		rebuild)
 			preflight
 			fetch_source
@@ -600,7 +632,7 @@ main() {
 			restore
 			;;
 		*)
-			die "unknown command: $1 (use install, rebuild, reinstall, restore or config)"
+			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore or config)"
 			;;
 	esac
 }

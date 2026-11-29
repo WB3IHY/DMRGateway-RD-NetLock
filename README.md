@@ -34,9 +34,10 @@ A Pi-Star OS upgrade replaces a manually installed gateway: run `rebuild` afterw
 
 1. On the dashboard, set up your DMR networks (server, ID, password). Turn automatic updates off if you do not
    want an upgrade to replace the gateway unannounced.
-2. Log in with SSH and run:
+2. Log in with SSH and run these one at a time (short lines survive copying):
 
-       wget -qO netlock-setup.sh https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock/network-lock/install/netlock-setup.sh
+       R=https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock
+       wget -O netlock-setup.sh $R/network-lock/install/netlock-setup.sh
        sudo sh netlock-setup.sh
 
 The script asks for a numbering mode, a dialing prefix for each network and the network to start on. It builds the

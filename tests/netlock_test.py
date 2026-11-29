@@ -63,7 +63,7 @@ class Rig:
                'LocalAddress=127.0.0.1', 'LocalPort=%d' % GW[1], 'RFTimeout=80', 'NetTimeout=20',
                'RuleTrace=1', 'Daemon=0']
         if start_net is not None:
-            out.append('StartNet=%d' % start_net)
+            out.append('StartNet=%s' % start_net)
         out += ['[Log]', 'DisplayLevel=1', 'MQTTLevel=0',
                 '[Info]', 'Callsign=N0CALL', 'RXFrequency=445000000', 'TXFrequency=445000000',
                 '[XLX Network]', 'Enabled=1', 'File=%s/XLXHosts.txt' % self.dir, 'Port=%d' % XLX_PORT,
@@ -171,6 +171,33 @@ def lock_tests(binary):
         check('then only TGIF heard again', r.heard(), {TGIF: 14031665})
         r.pump(100)
         check('still TGIF only after both timeouts have passed', r.heard(), {TGIF: 14031665})
+    finally:
+        r.close()
+
+    for value in ('MNet', 'mnet'):
+        r = Rig(binary, value)
+        try:
+            check('StartNet=%s (a name): only MNet heard' % value, r.heard(), {MNET: 15031665})
+        finally:
+            r.close()
+
+    # What the Pi-Star dashboard does to the file: the same networks, renumbered
+    saved = dict(NETS)
+    for number, name in enumerate(saved, 1):
+        NETS[name] = (number,) + saved[name][1:]
+    try:
+        r = Rig(binary, 'MNet')
+        try:
+            check('renumbered headings, StartNet by name: still MNet', r.heard(), {MNET: 15031665})
+        finally:
+            r.close()
+    finally:
+        NETS.update(saved)
+
+    r = Rig(binary, 'NoSuchNetwork')
+    try:
+        check('unknown name: nothing heard', r.heard(), {})
+        check('and the log names it', 'StartNet=NoSuchNetwork is not an enabled network' in r.logtext(), True)
     finally:
         r.close()
 

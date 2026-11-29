@@ -28,7 +28,46 @@ Tested with a simulated radio and servers (`tests/netlock_test.py`), and on air 
 (Pi 4, Pi-Star OS 2026.11.28.1) with BrandMeister, TGIF and MNet. Not tested: duplex, XLX on air, dynamic
 talkgroup rules, voice announcements, remote commands, trunking.
 
-There is no installer yet. A Pi-Star OS upgrade replaces a manually installed gateway.
+A Pi-Star OS upgrade replaces a manually installed gateway: run `rebuild` afterwards.
+
+## Install on Pi-Star
+
+1. On the dashboard, set up your DMR networks (server, ID, password). Turn automatic updates off if you do not
+   want an upgrade to replace the gateway unannounced.
+2. Log in with SSH and run:
+
+       wget -qO netlock-setup.sh https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock/network-lock/install/netlock-setup.sh
+       sudo sh netlock-setup.sh
+
+The script asks for a numbering mode, a dialing prefix for each network and the network to start on. It builds the
+gateway on the hotspot, replaces the rewrite rules of the networks you give a prefix (catch-all `PassAll` lines are
+kept), and installs it. It never asks for passwords and does not add or remove networks. Run it again after adding
+a network.
+
+| Command | What it does |
+|---|---|
+| `sudo sh netlock-setup.sh` | ask, build, install |
+| `sudo sh netlock-setup.sh rebuild` | build and install, keeping the settings |
+| `sudo sh netlock-setup.sh restore` | put the stock gateway back |
+
+## Numbering
+
+| Mode | Key | Reaches | Prefixes |
+|---|---|---|---|
+| 8 digit | `14031665` | TG 31665 on the network with prefix 4 | 1 to 6 (prefix 6 stops at TG 777215, the radio's limit) |
+| 7 digit | `4031665` | TG 31665 on the network with prefix 4 | 1 to 9 |
+
+A number with no prefix goes to the main network (DMR Network 1). A mistyped number is not rejected: it usually
+lands there too, and the lock follows it. If you hear the wrong network, check on the dashboard what you sent.
+
+## Working with the dashboard
+
+* Saving settings there renumbers the `[DMR Network n]` headings. `StartNet` uses names, so this does not matter.
+  Changing a network's name, or its server, can change the name: run the script again.
+* A network added on the dashboard gets no rules until you run the script or write them in DMR Policy.
+* DMR Policy describes the stock gateway: it does not know about the lock.
+* Do not delete the rules DMR Policy calls "never reached" (`1000001` and up on networks other than the main one).
+  They are what lets you hear those talkgroups.
 
 ---
 

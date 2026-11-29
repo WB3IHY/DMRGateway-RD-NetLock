@@ -45,6 +45,10 @@ gateway on the hotspot, replaces the rewrite rules of the networks you give a pr
 kept), and installs it. It never asks for passwords and does not add or remove networks. Run it again after adding
 a network.
 
+The gateway must already be running, so DMR has to be set to go through it on the dashboard; otherwise the script
+stops without changing anything. If the new gateway does not stay running, the previous one is put back, the script
+says whether it is running, and the gateway's messages are saved in `/home/pi-star/netlock/last-failure.log`.
+
 | Command | What it does |
 |---|---|
 | `sudo sh netlock-setup.sh` | ask, build, install |

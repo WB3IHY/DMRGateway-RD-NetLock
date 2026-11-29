@@ -260,6 +260,53 @@ preflight() {
 		*) die "the installed gateway is version '$have'. This setup has only been tested
 against $TESTED, so nothing was changed. Your hotspot is as it was." ;;
 	esac
+	say "Checking that the gateway is running..."
+	check_running
+}
+
+# The same process a few seconds apart: neither stopped nor restarting over and over.
+check_running() {
+	first=$(pidof DMRGateway || true)
+	[ -n "$first" ] || die "DMRGateway is not running, so nothing was changed.
+This usually means DMR is not set to go through the gateway. Set that up on the
+dashboard, check that you can talk through it, then run this again."
+	sleep 10
+	[ "$(pidof DMRGateway || true)" = "$first" ] || die "DMRGateway stopped or restarted while being checked, so nothing was
+changed. It has to run steadily before it is replaced. Check your DMR settings
+on the dashboard, wait a minute, then run this again."
+}
+
+# Whether a gateway is running now, in words.
+gateway_state() {
+	first=$(pidof DMRGateway || true)
+	sleep 5
+	if [ -n "$first" ] && [ "$(pidof DMRGateway || true)" = "$first" ]; then
+		say "The previous gateway is running again."
+	else
+		say "WARNING: the gateway is NOT running steadily now. Reboot the hotspot, then run:"
+		say "  pidof DMRGateway"
+	fi
+}
+
+# Keep what the gateway said when an install fails, and show the end of it.
+save_failure() {   # $1 = what went wrong
+	log="$HOME_DIR/last-failure.log"
+	{
+		date
+		echo "$1"
+		echo "new gateway: $(version_of "$HOME_DIR/src/DMRGateway")"
+		echo "--- gateway messages ---"
+		cat "$WORK/gw.log"
+	} >"$log"
+	say ""
+	say "$1"
+	if [ -s "$WORK/gw.log" ]; then
+		say "Last messages from the gateway:"
+		tail -15 "$WORK/gw.log" >&2
+	else
+		say "The gateway sent no messages."
+	fi
+	say "Saved to $log (read it with sudo)."
 }
 
 cleanup() {
@@ -324,32 +371,38 @@ backup() {
 }
 
 install_and_check() {   # $1 = new settings file, or "" to keep the current ones
+	check_running           # the build takes a while: look again
 	backup
 	cp "$BIN" "$WORK/previous.bin"
 	cp "$INI" "$WORK/previous.ini"
 	: > "$WORK/gw.log"
 	mosquitto_sub -h 127.0.0.1 -t dmr-gateway/log >"$WORK/gw.log" 2>/dev/null &
 	sub=$!
+	sleep 1                 # let it subscribe before the gateway starts
 
 	say "Installing and restarting the gateway..."
 	[ -n "$1" ] && put_file "$1" "$INI" 644
 	put_file "$HOME_DIR/src/DMRGateway" "$BIN" 755
-	ok=1
-	restart_gateway || ok=0
-	if [ $ok = 1 ]; then
+	why=""
+	restart_gateway || why="No new gateway process appeared within 30 seconds."
+	if [ -z "$why" ]; then
 		pid=$(pidof DMRGateway)
 		say "Waiting 40 seconds for the networks to log in..."
 		sleep 40
-		[ "$(pidof DMRGateway || true)" = "$pid" ] || ok=0
+		[ "$(pidof DMRGateway || true)" = "$pid" ] ||
+			why="The new gateway stopped or restarted within 40 seconds."
 	fi
 	kill $sub 2>/dev/null || true
 
-	if [ $ok = 0 ]; then
+	if [ -n "$why" ]; then
+		save_failure "$why"
 		put_file "$WORK/previous.bin" "$BIN" 755
 		put_file "$WORK/previous.ini" "$INI" 644
 		restart_gateway || true
-		die "the new gateway did not stay running, so the previous one and its
-settings were put back."
+		say ""
+		say "The previous gateway and its settings were put back."
+		gateway_state
+		die "the new gateway was not installed."
 	fi
 
 	say ""

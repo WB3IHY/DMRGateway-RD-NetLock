@@ -126,7 +126,7 @@ private:
 	void processTalkerAlias();
 
 	// Network lock ([General] StartNet)
-	void startLock(unsigned int startNet);
+	void startLock(const std::string& startNet);
 	void selectNetwork(int net);
 	bool isSelected(int net) const;
 	void createAPRS();

@@ -12,8 +12,10 @@ on current G4KLX code. It does not include that gateway's basic or raw modes.
 The stock gateway lets any connected network take the radio. With the lock on, one network is selected and only
 that network is heard.
 
-* Add `StartNet=<n>` to `[General]`, where `<n>` is the number in a `[DMR Network <n>]` heading. That network is
-  selected at startup. Without it, or with `StartNet=0`, the gateway behaves like the stock one.
+* Add `StartNet=<name>` to `[General]`, where `<name>` is the `Name=` of a network, for example `StartNet=TGIF_Network`.
+  That network is selected at startup. Without it, or with `StartNet=0`, the gateway behaves like the stock one.
+* The number in a `[DMR Network <n>]` heading also works, but Pi-Star's dashboard renumbers the headings when it
+  saves the file. Use the name there.
 * Transmitting to a talkgroup that matches a network's rewrite or pass-all rules selects that network at once,
   even during a hold. The selection does not expire. XLX counts as a network.
 * Data calls (position reports, text messages) are delivered but do not move the lock.

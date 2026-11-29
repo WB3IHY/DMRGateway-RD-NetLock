@@ -1451,22 +1451,43 @@ unsigned int CDMRGateway::getConfig(const std::string& name, unsigned char* buff
 	return (unsigned int)::strlen((char*)buffer);
 }
 
-void CDMRGateway::startLock(unsigned int startNet)
+// [General] StartNet is a network's Name, or the number in its [DMR Network n]
+// heading. The name is the safer choice: Pi-Star's dashboard renumbers the
+// headings when it saves the file.
+void CDMRGateway::startLock(const std::string& startNet)
 {
-	if (startNet == 0U)
+	if (startNet.empty() || startNet == "0")
 		return;
 
 	m_lockEnabled = true;
 
-	for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
-		if (m_conf.getDMRNetworkNumber(i) == startNet && m_dmrNetworks[i] != nullptr) {
-			m_lockedNet = (int)i;
-			LogMessage("Network lock is on, starting on [DMR Network %u] %s", startNet, m_dmrName[i].c_str());
-			return;
+	auto sameName = [](const std::string& a, const std::string& b) {
+		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+			return ::tolower((unsigned char)x) == ::tolower((unsigned char)y);
+		});
+	};
+
+	int found = LOCK_NONE;
+	for (unsigned int i = 0; i < m_dmrNetworkCount && found == LOCK_NONE; i++) {
+		if (m_dmrNetworks[i] != nullptr && sameName(m_dmrName[i], startNet))
+			found = (int)i;
+	}
+
+	if (found == LOCK_NONE && startNet.find_first_not_of("0123456789") == std::string::npos) {
+		unsigned int number = (unsigned int)::atoi(startNet.c_str());
+		for (unsigned int i = 0; i < m_dmrNetworkCount && found == LOCK_NONE; i++) {
+			if (m_dmrNetworks[i] != nullptr && m_conf.getDMRNetworkNumber(i) == number)
+				found = (int)i;
 		}
 	}
 
-	LogWarning("Network lock is on, but StartNet=%u is not an enabled network: nothing is heard until you key one", startNet);
+	if (found == LOCK_NONE) {
+		LogWarning("Network lock is on, but StartNet=%s is not an enabled network: nothing is heard until you key one", startNet.c_str());
+		return;
+	}
+
+	m_lockedNet = found;
+	LogMessage("Network lock is on, starting on [DMR Network %u] %s", m_conf.getDMRNetworkNumber(found), m_dmrName[found].c_str());
 }
 
 void CDMRGateway::selectNetwork(int net)

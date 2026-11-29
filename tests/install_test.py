@@ -75,5 +75,39 @@ rc, err, changes, log = run(['10', '10', '10', '20'])
 check('good install finishes and writes no failure log',
       rc == 0 and 'Done. The gateway is installed' in err and not log, err)
 
+# reinstall: when may the last build be used again? Pretend programs answer -v.
+SETUP = r"""
+HOME_DIR=$T/home; BIN=$T/bin; WORK=$T/work
+prog() { printf '#!/bin/sh\necho "DMRGateway version %s git #%s"\n' "$2" "$3" > "$1"; chmod +x "$1"; }
+mkdir -p "$WORK/src" "$HOME_DIR/src" "$HOME_DIR/backup"
+for d in "$WORK/src" "$HOME_DIR/src"; do echo 'int x;' > "$d/a.cpp"; echo all: > "$d/Makefile"; done
+prog "$BIN" 20261028 d75d466
+prog "$HOME_DIR/src/DMRGateway" 20261028-RD 0000000
+# the build writes this into its own copy
+echo 'const char *gitversion;' > "$HOME_DIR/src/GitVersion.h"
+remember_build
+"""
+
+
+def reuse(change):
+    d = tempfile.mkdtemp()
+    p = subprocess.run(['sh', '-c', BODY + SETUP + change + '\nreuse_problem'], env=dict(os.environ, T=d),
+                       capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() + p.stderr.strip()
+
+
+for label, change, want in [
+        ('nothing changed', '', ''),
+        ('only the README changed', 'echo hi > "$WORK/src/README.md"', ''),
+        ('ours installed, stock saved', 'cp "$BIN" "$HOME_DIR/backup/DMRGateway.stock"; prog "$BIN" 20261028-RD 0', ''),
+        ('no record', 'rm "$HOME_DIR/built.stamp"', 'no recorded earlier build'),
+        ('source changed', 'echo "int y;" >> "$WORK/src/a.cpp"', 'source has changed'),
+        ('new stock commit', 'prog "$BIN" 20261028 abcdef0', 'stock gateway has changed'),
+        ('saved copy altered', 'echo "# x" >> "$HOME_DIR/src/DMRGateway"', 'not the one that was built'),
+        ('saved copy cannot start', 'printf "#!/no/such\\n" > "$HOME_DIR/src/DMRGateway"; remember_build',
+         'no longer starts')]:
+    got = reuse(change)
+    check('reinstall: ' + label, (want in got) if want else got == '', got)
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

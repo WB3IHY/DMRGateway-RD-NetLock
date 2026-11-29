@@ -11,7 +11,8 @@
 #
 #   sudo sh netlock-setup.sh           ask the questions, build, install
 #   sudo sh netlock-setup.sh rebuild   build and install, keep the settings
-#                                      (use this after a Pi-Star OS upgrade)
+#   sudo sh netlock-setup.sh reinstall the same, but use the gateway built last
+#                                      time if nothing has changed
 #   sudo sh netlock-setup.sh restore   put the stock gateway back
 #   sh netlock-setup.sh config DMRGateway.ini MMDVM-Host.ini
 #                                      only ask, and print the new settings
@@ -312,13 +313,74 @@ save_failure() {   # $1 = what went wrong
 cleanup() {
 	stty echo 2>/dev/null || true
 	if [ "${DEPS_ADDED:-0}" = 1 ]; then
-		say "Removing the compiler..."
+		say "Removing the temporary packages..."
 		/sbin/apk del .netlock-build >/dev/null 2>&1 || say "Could not remove it; run: sudo apk del .netlock-build"
 	fi
 	[ -n "${WORK:-}" ] && rm -rf "$WORK"
 }
 
-build() {
+# Download into $WORK/src.
+fetch_source() {
+	say "Downloading the source..."
+	mkdir -p "$WORK/src"
+	wget -q -O "$WORK/src.tar.gz" "https://codeload.github.com/$REPO/tar.gz/$REF" || die "download failed"
+	tar -xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1 || die "the download is damaged"
+}
+
+# A checksum of what goes into the program: README or script changes don't count.
+source_id() {
+	( cd "$1" && find . -type f \( -name '*.cpp' -o -name '*.h' -o -name 'Makefile*' \) |
+		sort | xargs sha256sum ) | sha256sum | cut -d' ' -f1
+}
+
+# Version and commit of the stock gateway: the installed one, or the saved one
+# while ours is installed.
+stock_id() {
+	case "$(version_of "$BIN")" in
+		*-RD) f="$HOME_DIR/backup/DMRGateway.stock" ;;
+		*) f=$BIN ;;
+	esac
+	"$f" -v 2>/dev/null | head -n 1 || true
+}
+
+# Note what a build was made from, so reinstall can tell whether it still fits.
+remember_build() {
+	{
+		# as downloaded: the build adds files of its own to $HOME_DIR/src
+		echo "source=$(source_id "$WORK/src")"
+		echo "stock=$(stock_id)"
+		echo "binary=$(sha256sum "$HOME_DIR/src/DMRGateway" | cut -d' ' -f1)"
+	} >"$HOME_DIR/built.stamp"
+}
+
+stamp() { sed -n "s/^$1=//p" "$HOME_DIR/built.stamp"; }
+
+# Why the saved build cannot be used again; prints nothing if it can.
+reuse_problem() {
+	saved="$HOME_DIR/src/DMRGateway"
+	if [ ! -f "$HOME_DIR/built.stamp" ] || [ ! -f "$saved" ]; then
+		echo "there is no recorded earlier build"
+	elif [ "$(stamp source)" != "$(source_id "$WORK/src")" ]; then
+		echo "the gateway source has changed"
+	elif [ -z "$(stock_id)" ] || [ "$(stamp stock)" != "$(stock_id)" ]; then
+		echo "the stock gateway has changed"
+	elif [ "$(stamp binary)" != "$(sha256sum "$saved" | cut -d' ' -f1)" ]; then
+		echo "the saved copy is not the one that was built"
+	elif [ -z "$(version_of "$saved")" ]; then
+		echo "the saved copy no longer starts on this system"
+	fi
+}
+
+# The login check needs mosquitto_sub, which is normally removed with the compiler.
+need_listener() {
+	command -v mosquitto_sub >/dev/null 2>&1 && return 0
+	( umask 022; /sbin/apk update >/dev/null ) || die "cannot reach the package servers"
+	DEPS_ADDED=1
+	( umask 022; /sbin/apk add --virtual .netlock-build mosquitto-clients ) >"$WORK/apk.log" 2>&1 ||
+		{ tail -5 "$WORK/apk.log" >&2; die "a needed package did not install"; }
+}
+
+build() {   # fetch_source comes first
 	say ""
 	say "Installing the compiler (removed again afterwards)..."
 	( umask 022; /sbin/apk update >/dev/null ) || die "cannot reach the package servers"
@@ -326,11 +388,9 @@ build() {
 	( umask 022; /sbin/apk add --virtual .netlock-build $BUILD_DEPS ) >"$WORK/apk.log" 2>&1 ||
 		{ tail -5 "$WORK/apk.log" >&2; die "the compiler did not install"; }
 
-	say "Downloading the source..."
-	rm -rf "$HOME_DIR/src"
+	rm -rf "$HOME_DIR/src" "$HOME_DIR/built.stamp"
 	mkdir -p "$HOME_DIR/src"
-	wget -q -O "$WORK/src.tar.gz" "https://codeload.github.com/$REPO/tar.gz/$REF" || die "download failed"
-	tar -xzf "$WORK/src.tar.gz" -C "$HOME_DIR/src" --strip-components=1
+	cp -R "$WORK/src/." "$HOME_DIR/src/"
 
 	jobs=$(nproc)
 	[ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 600000 ] && jobs=1
@@ -341,6 +401,7 @@ build() {
 		LIBS="-lpthread -lgps -lmosquitto" ) >"$HOME_DIR/build.log" 2>&1 ||
 		{ tail -15 "$HOME_DIR/build.log" >&2; die "the build failed; full log: $HOME_DIR/build.log"; }
 	say "Built in $(( $(date +%s) - started )) seconds: $(version_of "$HOME_DIR/src/DMRGateway")"
+	remember_build
 }
 
 # Replace a file in one step so a half copied one is never used.
@@ -458,19 +519,34 @@ main() {
 			configure "$INI" "$HOSTINI" "$WORK/new.ini"
 			say ""
 			yesno "Build and install now? The hotspot drops briefly at the end." y || die "stopped; nothing changed"
+			fetch_source
 			build
 			install_and_check "$WORK/new.ini"
 			;;
 		rebuild)
 			preflight
+			fetch_source
 			build
+			install_and_check ""
+			;;
+		reinstall)
+			preflight
+			fetch_source
+			why=$(reuse_problem)
+			if [ -z "$why" ]; then
+				say "Nothing has changed: using the gateway built last time."
+				need_listener
+			else
+				say "Building again because $why."
+				build
+			fi
 			install_and_check ""
 			;;
 		restore)
 			restore
 			;;
 		*)
-			die "unknown command: $1 (use install, rebuild, restore or config)"
+			die "unknown command: $1 (use install, rebuild, reinstall, restore or config)"
 			;;
 	esac
 }

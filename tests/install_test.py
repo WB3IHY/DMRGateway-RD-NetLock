@@ -73,7 +73,7 @@ check('no messages: says there were none', 'sent no messages' in err, err)
 
 rc, err, changes, log = run(['10', '10', '10', '20'])
 check('good install finishes and writes no failure log',
-      rc == 0 and 'Done. The gateway is installed' in err and not log, err)
+      rc == 0 and 'Done. The gateway is running' in err and not log, err)
 
 # reinstall: when may the last build be used again? Pretend programs answer -v.
 SETUP = r"""
@@ -108,6 +108,27 @@ for label, change, want in [
          'no longer starts')]:
     got = reuse(change)
     check('reinstall: ' + label, (want in got) if want else got == '', got)
+
+# settings: change the file only, never the program
+def settings(version, new, answer='y', pids=('10', '10', '10', '20')):
+    call = ('version_of() { echo %s; }; configure() { printf "%s" > "$3"; }; need_listener() { :; }; '
+            'yesno() { [ %s = y ]; }; HOSTINI=x; change_settings') % (version, new, answer)
+    return run(list(pids), call=call)
+
+
+rc, err, changes, log = settings('20261028', 'x')
+check('settings: refuses with the stock gateway installed',
+      rc != 0 and 'stock gateway is installed' in err and not changes, err)
+rc, err, changes, log = settings('20261028-RD', '[General]\\n')
+check('settings: same answers change nothing', rc == 0 and 'nothing to change' in err and not changes, err)
+rc, err, changes, log = settings('20261028-RD', 'new', 'n')
+check('settings: answering no changes nothing', rc != 0 and not changes, err)
+rc, err, changes, log = settings('20261028-RD', 'new')
+check('settings: writes the settings, not the program',
+      rc == 0 and changes.count('put') == 1 and 'gw.ini' in changes and 'Done.' in err, err + changes)
+rc, err, changes, log = settings('20261028-RD', 'new', pids=('10', '10', '10', '20', '20', '21', '21', '30'))
+check('settings: failure puts the old ones back and says so',
+      rc != 0 and 'settings were not applied' in err and log, err)
 
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

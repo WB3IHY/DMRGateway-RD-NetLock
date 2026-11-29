@@ -52,6 +52,7 @@ says whether it is running, and the gateway's messages are saved in `/home/pi-st
 | Command | What it does |
 |---|---|
 | `sudo sh netlock-setup.sh` | ask, build, install |
+| `sudo sh netlock-setup.sh settings` | ask, and change only the settings: no compiling (our gateway must be installed) |
 | `sudo sh netlock-setup.sh rebuild` | build and install, keeping the settings |
 | `sudo sh netlock-setup.sh reinstall` | like `rebuild`, but reuses the last build if nothing changed |
 | `sudo sh netlock-setup.sh restore` | put the stock gateway back |

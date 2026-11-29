@@ -53,7 +53,11 @@ says whether it is running, and the gateway's messages are saved in `/home/pi-st
 |---|---|
 | `sudo sh netlock-setup.sh` | ask, build, install |
 | `sudo sh netlock-setup.sh rebuild` | build and install, keeping the settings |
+| `sudo sh netlock-setup.sh reinstall` | like `rebuild`, but reuses the last build if nothing changed |
 | `sudo sh netlock-setup.sh restore` | put the stock gateway back |
+
+To swap between the stock gateway and this one, use `restore` and then `reinstall`. When `restore` asks about
+restoring the settings, answer `n`, or your prefixes and `StartNet` are replaced by the old ones.
 
 ## Numbering
 

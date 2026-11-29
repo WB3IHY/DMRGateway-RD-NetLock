@@ -47,6 +47,7 @@ m_file(file),
 m_id(0U),
 m_daemon(false),
 m_trunkingEnabled(false),
+m_startNet(0U),
 m_rptAddress("127.0.0.1"),
 m_rptPort(62032U),
 m_localAddress("127.0.0.1"),
@@ -143,6 +144,7 @@ bool CConf::read()
 			} else if (::strncmp(buffer, "[DMR Network", 12U) == 0) {
 				section = SECTION::DMR_NETWORK;
 				lastDmrNet = addDMRNetwork();
+				lastDmrNet->m_number = (unsigned int)::atoi(buffer + 12U);
 			} else if (::strncmp(buffer, "[GPSD]", 6U) == 0) {
 				section = SECTION::GPSD;
 			} else if (::strncmp(buffer, "[APRS]", 6U) == 0) {
@@ -192,6 +194,8 @@ bool CConf::read()
 				m_daemon = ::atoi(value) == 1;
 			else if (::strcmp(key, "TrunkingEnabled") == 0)
 				m_trunkingEnabled = ::atoi(value) == 1;
+			else if (::strcmp(key, "StartNet") == 0)
+				m_startNet = (unsigned int)::atoi(value);
 			else if (::strcmp(key, "Timeout") == 0)
 				m_rfTimeout = m_netTimeout = (unsigned int)::atoi(value);
 			else if (::strcmp(key, "RFTimeout") == 0)
@@ -477,6 +481,16 @@ unsigned int CConf::getId() const
 bool CConf::getDaemon() const
 {
 	return m_daemon;
+}
+
+unsigned int CConf::getStartNet() const
+{
+	return m_startNet;
+}
+
+unsigned int CConf::getDMRNetworkNumber(unsigned int index) const
+{
+	return m_dmrNetworks[index].m_number;
 }
 
 bool CConf::getTrunkingEnabled() const

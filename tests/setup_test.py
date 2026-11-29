@@ -62,7 +62,7 @@ def rules(lines):
 
 
 # mode, prefixes for networks 1-4, name for the unnamed one, start prefix
-rc, new, err = run(DASH, ['', '', '', '', '6', 'Club', '5'])
+rc, new, err = run(DASH, ['', '', '', '', '6', 'Club', '', '5'])
 check('8 digit run succeeds', rc == 0, err)
 old, s = sections(DASH), sections(new)
 check('StartNet is written by name', 'StartNet=Mnet' in s['[General]'], s['[General]'])
@@ -79,32 +79,52 @@ check('passwords, addresses and IDs untouched',
 check('other sections untouched', all(old[h] == s[h] for h in ('[XLX Network]', '[DMR Network 77]', '[GPSD]')), new)
 check('no network added or removed', list(old) == list(s), list(s))
 
-rc, again, err = run(new, [''] * 6)
+rc, again, err = run(new, [''] * 7)
 check('accepting every default a second time changes nothing', rc == 0 and again == new, err + again)
 
-rc, new, err = run(DASH, ['', '', '', '-', '-', '0'])
+rc, new, err = run(DASH, ['', '', '', '-', '-', '', '0'])
 s = sections(new)
 check('"-" leaves a network exactly as it was',
       rc == 0 and s['[DMR Network 3]'] == old['[DMR Network 3]'] and s['[DMR Network 4]'] == old['[DMR Network 4]'], err + new)
 check('start 0 turns the lock off', 'StartNet=0' in s['[General]'], s['[General]'])
 
-rc, new, err = run(DASH, ['7', '', '', '', '9', 'My Club!', '9'])
+rc, new, err = run(DASH, ['7', '', '', '', '9', 'My Club!', '', '9'])
 s = sections(new)
 check('7 digit mode, prefix 9', rc == 0 and rules(s['[DMR Network 4]']) ==
       ['TGRewrite0=2,9000001,2,1,999999', 'PCRewrite0=2,9000001,2,1,999999', 'SrcRewrite0=2,1,2,N0CALL,999999'], err + new)
 check('odd characters in a name are replaced', 'StartNet=My_Club_' in s['[General]'], s['[General]'])
 
-rc, new, err = run(DASH, ['8', '1', '1', '9', '4', '5', '-', '1'])
+rc, new, err = run(DASH, ['8', '1', '1', '9', '4', '5', '-', '', '1'])
 check('a taken or too high prefix is asked again', rc == 0 and 'already taken' in err and 'prefixes 1-6' in err, err)
 
 no_pass = HOST and ('[General]\n\n' + net(1, 'A', 'tgif.network'))
-rc, new, err = run(no_pass, ['', '', ''])
+rc, new, err = run(no_pass, ['', '', '', ''])
 check('main network without PassAll gets the TS2 ones', rc == 0 and 'PassAllTG=2' in new and 'PassAllPC=2' in new, err + new)
+
+# raw mode: TGIF (prefix 4) takes plain numbers
+rc, new, err = run(DASH, ['', '', '', '', '6', 'Club', '4', '4'])
+s = sections(new)
+check('raw network: plain rules in place of its prefix', rc == 0 and rules(s['[DMR Network 2]']) ==
+      ['TGRewrite0=2,1,2,1,999999', 'TGRewrite1=2,1000001,2,1000001,5599999', 'PCRewrite0=2,1,2,1,9999999',
+       'SrcRewrite0=2,1,2,N0CALL,9999999'], err + new)
+check('main network gives up the catch-all private rule', 'PCRewrite0=2,11000001,2,1,999999' in s['[DMR Network 1]']
+      and not any(l.startswith('PCRewrite1=') for l in s['[DMR Network 1]']), s['[DMR Network 1]'])
+rc, again, err = run(new, [''] * 8)
+check('raw choice is offered again as the default', rc == 0 and again == new, err + again)
+rc, back, err = run(new, ['', '', '', '', '', '0', ''])
+check('raw can be turned off again', rc == 0 and 'TGRewrite0=2,14000001,2,1,999999' in back
+      and 'TGRewrite0=2,1,2,1,' not in back and 'PCRewrite1=2,1,2,1,9999999' in back, err + back)
+rc, new, err = run(DASH, ['7', '', '', '', '9', 'Club', '4', '4'])
+s = sections(new)
+check('raw in mode 7: private rule stops below the prefixes',
+      'PCRewrite0=2,1,2,1,999999' in s['[DMR Network 2]'] and 'up to 6 digits' in err, err + new)
+rc, new, err = run(DASH, ['', '', '', '', '-', '8', '0', '0'])
+check('an unknown raw prefix is asked again', rc == 0 and 'No network has prefix 8' in err, err)
 
 for label, ini, answers, message in [
         ('no networks', '[General]\n', [], 'set up your networks on the dashboard'),
         ('nothing chosen', DASH, ['', '-', '-', '-', '-'], 'no network was given a prefix'),
-        ('start on an unused prefix', DASH, ['', '', '', '', '-', '3'], 'no network has prefix 3'),
+        ('start on an unused prefix', DASH, ['', '', '', '', '-', '', '3'], 'no network has prefix 3'),
         ('same name twice', DASH, ['', '', '', '', '6', 'mnet'], 'same name'),
         ('answers run out', DASH, ['8'], 'no answer')]:
     rc, new, err = run(ini, answers)

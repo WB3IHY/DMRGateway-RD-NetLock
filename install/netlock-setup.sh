@@ -190,7 +190,10 @@ configure() {
 
 	say ""
 	say "The network lock hears one network at a time. Chosen: $chosen"
-	start=$(ask "Network to start on (0 = lock off)" "${chosen%% *}")
+	def=$(ini_get "$ini" General StartNet)
+	case " 0 $chosen" in *" $def "*) ;; *) def=${chosen%% *} ;; esac
+	[ -n "$def" ] || def=${chosen%% *}
+	start=$(ask "Network to start on (0 = lock off)" "$def")
 	case " 0 $chosen" in *" $start "*) ;; *) die "network $start is not one of: $chosen" ;; esac
 
 	# Keep everything else; replace sections 1,2,4,5,6 and set StartNet.

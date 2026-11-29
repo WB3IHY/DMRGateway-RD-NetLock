@@ -5,7 +5,7 @@ G4KLX's [DMRGateway](https://github.com/g4klx/DMRGateway) with an optional **net
 
 The design comes from **VE3RD**'s modified gateway for Pi-Star,
 [DMRGateway-6](https://github.com/ve3rd/DMRGateway-6). This is a new implementation of its network isolation
-on current G4KLX code. It does not include that gateway's basic or raw modes.
+on current G4KLX code. It does not include that gateway's basic mode.
 
 ## What the network lock does
 
@@ -66,8 +66,15 @@ restoring the settings, answer `n`, or your prefixes and `StartNet` are replaced
 | 8 digit | `14031665` | TG 31665 on the network with prefix 4 | 1 to 6 (prefix 6 stops at TG 777215, the radio's limit) |
 | 7 digit | `4031665` | TG 31665 on the network with prefix 4 | 1 to 9 |
 
-A number with no prefix goes to the main network (DMR Network 1). A mistyped number is not rejected: it usually
+Unless a network runs raw, a number with no prefix goes to the main network (DMR Network 1). A mistyped number is not rejected: it usually
 lands there too, and the lock follows it. If you hear the wrong network, check on the dashboard what you sent.
+
+### Raw mode
+
+One network can take plain talkgroup numbers: no prefix and no translation, in either numbering mode. The setup
+asks which one (`0` for none, which is the default). The other networks keep their prefixes. Plain private calls go
+to the raw network too; in 7 digit mode only numbers of up to 6 digits, since longer ones overlap the prefixes.
+A plain number then selects the raw network for the lock, as any keyed number does.
 
 ## Working with the dashboard
 

@@ -79,6 +79,16 @@ current_prefix() {
 	' "$1"
 }
 
+# Does a network take plain numbers now (raw mode)?
+is_raw() {
+	awk -v s="[DMR Network $2]" '
+		{ sub(/\r$/, "") }
+		/^\[/ { on = ($0 == s) }
+		on && /^TGRewrite[0-9]*=2,1,2,1,999999$/ { f = 1 }
+		END { exit !f }
+	' "$1"
+}
+
 # The usual prefix for a well known server.
 usual_prefix() {
 	case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
@@ -99,12 +109,23 @@ suggest_name() {
 	esac
 }
 
-# The rules for one network: mode, prefix, section number, callsign.
+# The rules for one network: mode, prefix, section number, callsign,
+# whether it is the raw one (1/0), whether any network is raw (1/0).
 rules() {
-	if [ "$1" = 8 ]; then
+	if [ "$5" = 1 ]; then
+		# Raw: plain numbers, not translated, in place of a prefix
+		printf 'TGRewrite0=2,1,2,1,999999\n'
+		if [ "$1" = 8 ]; then
+			printf 'TGRewrite1=2,1000001,2,1000001,5599999\n'
+			printf 'PCRewrite0=2,1,2,1,9999999\n'
+		else
+			printf 'PCRewrite0=2,1,2,1,999999\n'    # longer numbers are prefixes here
+		fi
+		printf 'SrcRewrite0=2,1,2,%s,9999999\n' "$4"
+	elif [ "$1" = 8 ]; then
 		printf 'TGRewrite0=2,1%s000001,2,1,999999\n' "$2"
 		printf 'TGRewrite1=2,1000001,2,1000001,5599999\n'
-		if [ "$3" = 1 ]; then
+		if [ "$3" = 1 ] && [ "$6" = 0 ]; then
 			printf 'PCRewrite1=2,1,2,1,9999999\n'      # the main network takes other private calls
 		else
 			printf 'PCRewrite0=2,1%s000001,2,1,999999\n' "$2"
@@ -153,6 +174,10 @@ configure() {
 		cur=$(current_prefix "$ini" "$n")
 		def=${cur#* }
 		[ -n "$def" ] || def=$(usual_prefix "$addr")
+		# A raw network has no prefix in its rules: still offer it one
+		if [ -z "$def" ] && is_raw "$ini" "$n"; then
+			for d in 1 2 3 4 5 6; do case "$used" in *" $d "*) ;; *) def=$d; break ;; esac; done
+		fi
 		case "$def" in [1-9]) ;; *) def=- ;; esac
 		[ "$def" != - ] && [ "$def" -gt "$max" ] && def=-
 		case "$used" in *" $def "*) def=- ;; esac
@@ -184,6 +209,33 @@ configure() {
 		die "two networks have the same name: rename one on the dashboard or in this setup"
 
 	say ""
+	say "Raw mode: one network can take plain talkgroup numbers, with no prefix and"
+	say "no translation. The others keep their prefixes."
+	rawdef=0
+	while IFS='|' read -r n p name; do
+		[ "$p" = - ] && continue
+		say "  $p  $name"
+		is_raw "$ini" "$n" && rawdef=$p
+	done < "$WORK/choices"
+	while :; do
+		raw=$(ask "Which one runs raw (0 = none)" "$rawdef") || exit 1
+		[ "$raw" = 0 ] && break
+		[ -n "$(awk -F'|' -v p="$raw" '$2 == p { print 1; exit }' "$WORK/choices")" ] && break
+		say "  No network has prefix $raw."
+	done
+	hasraw=0
+	if [ "$raw" != 0 ]; then
+		hasraw=1
+		say "  Plain numbers, group and private, now go to that network."
+		[ "$mode" = 7 ] && say "  In mode 7 this covers private calls up to 6 digits only."
+	fi
+	while IFS='|' read -r n p name; do
+		if [ "$p" = - ] && is_raw "$ini" "$n"; then
+			say "  Note: ${name:-network $n} is being left alone and keeps its raw rules."
+		fi
+	done < "$WORK/choices"
+
+	say ""
 	say "The network lock hears one network at a time. Which should it start on?"
 	current=$(ini_get "$ini" General StartNet)
 	def=""
@@ -204,7 +256,9 @@ configure() {
 	# The rules to write, one file for each chosen network
 	while IFS='|' read -r n p name; do
 		[ "$p" = - ] && continue
-		rules "$mode" "$p" "$n" "$call" > "$WORK/rules.$n"
+		israw=0
+		[ "$p" = "$raw" ] && israw=1
+		rules "$mode" "$p" "$n" "$call" "$israw" "$hasraw" > "$WORK/rules.$n"
 		# The main network takes numbers that no prefix claims
 		if [ "$n" = 1 ] && ! awk '{ sub(/\r$/, "") } /^\[/ { on = ($0 == "[DMR Network 1]") }
 				on && /^PassAll/ { f = 1 } END { exit !f }' "$ini"; then

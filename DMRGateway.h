@@ -105,6 +105,7 @@ private:
 	bool                   m_networkXlxEnabled;
 	bool                   m_trunkingEnabled;
 	bool                   m_lockEnabled;
+	bool                   m_rawMode;
 	int                    m_lockedNet;
 	CRemoteControl*        m_remoteControl;
 
@@ -129,6 +130,12 @@ private:
 	void startLock(const std::string& startNet);
 	void selectNetwork(int net);
 	bool isSelected(int net) const;
+	int  findNetwork(const std::string& name) const;
+
+	// Raw mode ([General] RawMode) and the 9000-9006 control codes
+	void controlCode(unsigned int code);
+	void releaseSlots();
+	bool isCrossMode(unsigned int net) const;
 	void createAPRS();
 	void processDynamicTGControl(const std::string& command);
 	void remoteControl(const std::string& command);

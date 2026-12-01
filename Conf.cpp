@@ -48,6 +48,7 @@ m_id(0U),
 m_daemon(false),
 m_trunkingEnabled(false),
 m_startNet(),
+m_rawMode(false),
 m_rptAddress("127.0.0.1"),
 m_rptPort(62032U),
 m_localAddress("127.0.0.1"),
@@ -196,6 +197,10 @@ bool CConf::read()
 				m_trunkingEnabled = ::atoi(value) == 1;
 			else if (::strcmp(key, "StartNet") == 0)
 				m_startNet = value;
+			else if (::strcmp(key, "RawMode") == 0)
+				m_rawMode = ::atoi(value) == 1;
+			else if (::strncmp(key, "Select", 6U) == 0 && key[6U] >= '1' && key[6U] <= '6' && key[7U] == '\0')
+				m_select[key[6U] - '1'] = value;
 			else if (::strcmp(key, "Timeout") == 0)
 				m_rfTimeout = m_netTimeout = (unsigned int)::atoi(value);
 			else if (::strcmp(key, "RFTimeout") == 0)
@@ -486,6 +491,16 @@ bool CConf::getDaemon() const
 std::string CConf::getStartNet() const
 {
 	return m_startNet;
+}
+
+bool CConf::getRawMode() const
+{
+	return m_rawMode;
+}
+
+std::string CConf::getSelect(unsigned int number) const
+{
+	return (number >= 1U && number <= 6U) ? m_select[number - 1U] : std::string();
 }
 
 unsigned int CConf::getDMRNetworkNumber(unsigned int index) const

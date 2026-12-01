@@ -16,6 +16,7 @@ BM, DMRP, TGIF, MNET = 'BM', 'DMRplus', 'TGIF', 'MNet'
 # purpose: StartNet means the section number, not the position in the file.
 NETS = {BM: (1, 40001, 11), DMRP: (2, 40002, 12), TGIF: (4, 40004, 14), MNET: (5, 40005, 15)}
 XLX_PORT = 40030
+YSF, YSF_PORT = 'DMR2YSF', 40077
 VOICE_HEADER, VOICE_TERM, CSBK = 1, 2, 3
 stream = itertools.count(1000)
 
@@ -36,11 +37,15 @@ def sock(port=0):
 
 
 class Rig:
-    def __init__(self, binary, start_net):
+    def __init__(self, binary, start_net, general=(), cross=False):
+        self.cross = cross                # add a DMR2YSF link as network 77
+        self.general = list(general)      # extra [General] lines
         self.dir = tempfile.mkdtemp()
         self.radio = sock(RADIO_PORT)
         self.masters = {n: sock(p) for n, (_, p, _) in NETS.items()}
         self.masters[XLX] = sock(XLX_PORT)
+        if cross:
+            self.masters[YSF] = sock(YSF_PORT)
         self.peer = {}                       # master name -> gateway address
         self.got = []                        # (where, dstId, private)
         ini = os.path.join(self.dir, 'gw.ini')
@@ -64,6 +69,7 @@ class Rig:
                'RuleTrace=1', 'Daemon=0']
         if start_net is not None:
             out.append('StartNet=%s' % start_net)
+        out += self.general
         out += ['[Log]', 'DisplayLevel=1', 'MQTTLevel=0',
                 '[Info]', 'Callsign=N0CALL', 'RXFrequency=445000000', 'TXFrequency=445000000',
                 '[XLX Network]', 'Enabled=1', 'File=%s/XLXHosts.txt' % self.dir, 'Port=%d' % XLX_PORT,
@@ -78,6 +84,10 @@ class Rig:
                     'SrcRewrite0=2,1,2,N0CALL,9999999']
             if name == BM:
                 out += ['PassAllTG=2', 'PassAllPC=2']
+        if self.cross:
+            out += ['[DMR Network 77]', 'Enabled=1', 'Name=%s' % YSF, 'Address=127.0.0.1',
+                    'Port=%d' % YSF_PORT, 'Password=test', 'Id=%d77' % MY_ID,
+                    'TGRewrite0=2,7700001,2,1,99999']
         out += ['[MQTT]', 'Address=127.0.0.1', 'Port=1883', 'Auth=0', 'Name=dmr-gateway',
                 '[Remote Commands]', 'Enable=0', '']
         return '\n'.join(out)
@@ -127,6 +137,28 @@ class Rig:
                 if w == 'radio':
                     result[name] = d
         return result
+
+    def private_reply(self, name):
+        """A master sends a private call from 9990; what the radio gets."""
+        self.got = []
+        s = self.masters[name]
+        self.over(lambda p: s.sendto(p, self.peer[name]), 9990, MY_ID, True, [VOICE_HEADER, 'sync', VOICE_TERM])
+        return {(d, private) for w, d, private in self.got if w == 'radio'}
+
+    def heard_apart(self):
+        """Like heard(), waiting out NetTimeout so one call cannot block the next."""
+        result = {}
+        for name in self.masters:
+            self.pump(22)
+            result.update(self.heard_one(name))
+        return result
+
+    def heard_one(self, name):
+        s = self.masters[name]
+        self.got = []
+        tg = 9 if name == XLX else 31665
+        self.over(lambda p: s.sendto(p, self.peer[name]), 2000001, tg, False, [VOICE_HEADER, 'sync', VOICE_TERM])
+        return {name: d for w, d, _ in self.got if w == 'radio'}
 
     def logtext(self):
         self.log.flush()
@@ -211,6 +243,117 @@ def lock_tests(binary):
         r.close()
 
 
+def code_tests(binary):
+    """9000-9006 in the digit modes."""
+    r = Rig(binary, 5)
+    try:
+        for code in range(9000, 9007):
+            check('digit mode, lock on: group %d sent nowhere' % code, r.key(code), {})
+        check('digit mode, lock on: private 9004 sent nowhere', r.key(9004, private=True), {})
+        check('codes did not move the lock', r.heard(), {MNET: 15031665})
+        check('9007 is an ordinary number', r.key(9007), {BM: 9007})
+    finally:
+        r.close()
+    r = Rig(binary, 0)
+    try:
+        check('lock off: 9004 passes as stock does', r.key(9004), {BM: 9004})
+    finally:
+        r.close()
+
+
+def raw_mode_tests(binary):
+    selects = ['RawMode=1', 'Select1=%s' % BM, 'Select2=%s' % DMRP, 'Select4=tgif', 'Select5=%s' % MNET]
+    r = Rig(binary, 5, selects)
+    try:
+        check('raw: starts on MNet, TG unchanged', r.heard(), {MNET: 31665})
+        check('raw: 31665 goes to MNet as it is', r.key(31665), {MNET: 31665})
+        check('raw: a prefixed number is not translated', r.key(14031665), {MNET: 14031665})
+        check('raw: a 7 digit talkgroup goes as it is', r.key(3100012), {MNET: 3100012})
+        check('raw: private call goes to MNet', r.key(9990, private=True), {MNET: 9990})
+        check('raw: lock did not move', r.heard(), {MNET: 31665})
+        check('raw: 9004 sent nowhere', r.key(9004), {})
+        check('raw: 9004 locks TGIF', r.heard(), {TGIF: 31665})
+        check('raw: parrot reply arrives as a private call', r.private_reply(TGIF), {(MY_ID, True)})
+        check('raw: private from another network ignored', r.private_reply(MNET), set())
+        check('raw: private 9001 sent nowhere', r.key(9001, private=True), {})
+        check('raw: private 9001 locks BrandMeister', r.heard(), {BM: 31665})
+        check('raw: 9003 (no network) sent nowhere', r.key(9003), {})
+        check('raw: and keeps the lock', r.heard(), {BM: 31665})
+        check('raw: data to 9005 sent nowhere', r.key(9005, private=True, data=True), {})
+        check('raw: and does not move the lock', r.heard(), {BM: 31665})
+        check('raw: TG6 still goes to XLX', r.key(6), {XLX: 9})
+        check('raw: only XLX heard then', r.heard(), {XLX: 6})
+        check('raw: 9004 leaves XLX', r.key(9004), {})
+        check('raw: TGIF again', r.heard(), {TGIF: 31665})
+        check('raw: 9000 sent nowhere', r.key(9000), {})
+        every = {BM: 31665, DMRP: 31665, TGIF: 31665, MNET: 31665, XLX: 6}
+        check('raw: released, all heard unchanged', r.heard_apart(), every)
+        r.pump(22)
+        check('raw: released, 31665 goes to the main network', r.key(31665), {BM: 31665})
+        r.pump(82)
+        check('raw: keyed number did not lock again', r.heard_apart(), every)
+        r.pump(22)
+        check('raw: 9002 locks again', r.key(9002), {})
+        check('raw: on DMR+', r.heard(), {DMRP: 31665})
+    finally:
+        r.close()
+
+    r = Rig(binary, 0, selects)
+    try:
+        check('raw, StartNet=0: starts released', r.heard_apart(),
+              {BM: 31665, DMRP: 31665, TGIF: 31665, MNET: 31665, XLX: 6})
+        r.pump(22)
+        check('raw, StartNet=0: 9005 sent nowhere', r.key(9005), {})
+        check('raw, StartNet=0: then only MNet', r.heard(), {MNET: 31665})
+    finally:
+        r.close()
+
+
+def claim_tests(binary):
+    """The locked network has first claim; cross-mode keeps its own rules."""
+    r = Rig(binary, 5)
+    try:
+        check('locked MNet: 7 digit talkgroup goes to MNet', r.key(3100012), {MNET: 3100012})
+        check('and the lock stays', r.heard(), {MNET: 15031665})
+        check('a dropped digit stays on MNet too', r.key(1503101), {MNET: 1503101})
+        check('short number MNet does not take goes to main', r.key(31012), {BM: 31012})
+        check('another prefix still moves', r.key(14031012), {TGIF: 31012})
+        check('then 7 digit goes to TGIF', r.key(3100012), {TGIF: 3100012})
+        check('and TGIF stays locked', r.heard(), {TGIF: 14031665})
+    finally:
+        r.close()
+
+    r = Rig(binary, 0)
+    try:
+        check('lock off: 7 digit goes to the first network, as stock', r.key(3100012), {BM: 3100012})
+    finally:
+        r.close()
+
+    r = Rig(binary, 5, cross=True)
+    try:
+        check('digit mode: 7700001 goes to cross-mode', r.key(7700001), {YSF: 1})
+        check('and only cross-mode is heard', r.heard(), {YSF: 7731665})
+    finally:
+        r.close()
+
+    r = Rig(binary, 5, ['RawMode=1', 'Select4=%s' % TGIF, 'Select5=%s' % MNET], cross=True)
+    try:
+        check('raw: cross-mode not heard while locked on MNet', r.heard(), {MNET: 31665})
+        check('raw: 7700001 goes to cross-mode, translated', r.key(7700001), {YSF: 1})
+        check('raw: its replies arrive translated', r.heard(), {YSF: 7731665})
+        check('raw: 7700005 stays on cross-mode', r.key(7700005), {YSF: 5})
+        check('raw: 9004 leaves cross-mode', r.key(9004), {})
+        check('raw: then TGIF, unchanged', r.heard(), {TGIF: 31665})
+        check('raw: 7 digit talkgroup goes to the locked network', r.key(3100012), {TGIF: 3100012})
+        check('raw: 9000 releases', r.key(9000), {})
+        r.pump(22)
+        check('raw, released: cross-mode reply still translated', r.heard_one(YSF), {YSF: 7731665})
+        r.pump(22)
+        check('raw, released: 7700001 reaches cross-mode', r.key(7700001), {YSF: 1})
+    finally:
+        r.close()
+
+
 def snapshot(binary, start_net):
     """The same actions with no expectations, to compare two binaries."""
     r = Rig(binary, start_net)
@@ -233,6 +376,9 @@ if __name__ == '__main__':
     time.sleep(3)
     try:
         lock_tests(lock)
+        code_tests(lock)
+        raw_mode_tests(lock)
+        claim_tests(lock)
         if stock:
             base = snapshot(stock, None)
             check('no StartNet: identical to stock', snapshot(lock, None), base)

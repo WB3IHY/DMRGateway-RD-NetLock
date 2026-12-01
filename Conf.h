@@ -104,6 +104,8 @@ public:
 	bool         getDaemon() const;
 	bool         getTrunkingEnabled() const;
 	std::string  getStartNet() const;
+	bool         getRawMode() const;
+	std::string  getSelect(unsigned int number) const;
 	unsigned int getDMRNetworkNumber(unsigned int index) const;
 	unsigned int getRFTimeout() const;
 	std::vector<unsigned int> getRFDropPC() const;
@@ -210,6 +212,8 @@ private:
 	bool         m_daemon;
 	bool         m_trunkingEnabled;
 	std::string  m_startNet;
+	bool         m_rawMode;
+	std::string  m_select[6U];
 	std::string  m_rptAddress;
 	unsigned short m_rptPort;
 	std::string  m_localAddress;

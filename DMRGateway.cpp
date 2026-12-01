@@ -198,6 +198,7 @@ m_networkEnabled(nullptr),
 m_networkXlxEnabled(false),
 m_trunkingEnabled(false),
 m_lockEnabled(false),
+m_rawMode(false),
 m_lockedNet(-1),
 m_remoteControl(nullptr)
 {
@@ -523,6 +524,15 @@ int CDMRGateway::run()
 		CDMRData data;
 
 		bool ret = m_repeater->read(data);
+
+		// 9000-9006 are gateway control codes: never sent to any network
+		// while the lock or raw mode is in use. Only raw mode acts on them.
+		if (ret && (m_rawMode || m_lockEnabled) && data.getDstId() >= 9000U && data.getDstId() <= 9006U) {
+			if (m_rawMode && isVoice(data))
+				controlCode(data.getDstId() - 9000U);
+			ret = false;
+		}
+
 		if(m_trunkingEnabled && data.getMessageFlag()) {
 			for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
 				if (m_networkEnabled[i] && (m_dmrNetworks[i] != nullptr)) {
@@ -639,12 +649,36 @@ int CDMRGateway::run()
 					result = PROCESS_RESULT::IGNORED;
 				}
 
-				// Match by m_dmrRFRewrites
+				// The locked network has first claim on a number that several
+				// networks' rules accept (7 digit talkgroups). In raw mode on a
+				// DMR network, only the cross-mode rules come before sending it
+				// as it is.
+				bool rawLocked = m_rawMode && m_lockEnabled && m_lockedNet >= 0 && !isCrossMode((unsigned int)m_lockedNet);
+
+				std::vector<unsigned int> order;
+				if (!rawLocked && m_lockEnabled && m_lockedNet >= 0)
+					order.push_back((unsigned int)m_lockedNet);
 				for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
+					if (rawLocked ? isCrossMode(i) : (order.empty() || i != order.front()))
+						order.push_back(i);
+				}
+
+				// A private call to a plain number belongs to the locked network:
+				// it is the only one heard, so a reply goes back where the call
+				// came from. Rules that translate a number (a prefix) still win,
+				// the main network's untranslated ones don't. Voice only, so the
+				// radio's own data reports keep going where the rules send them.
+				bool privateLocked = !rawLocked && m_lockEnabled && m_lockedNet >= 0 && !isCrossMode((unsigned int)m_lockedNet) &&
+					flco == FLCO::USER_USER && isVoice(data);
+
+				// Match by m_dmrRFRewrites
+				for (unsigned int i : order) {
 					if (result != PROCESS_RESULT::UNMATCHED)
 						break;
 
 					if (m_networkEnabled[i] && (m_dmrNetworks[i] != nullptr)) {
+						CDMRData original(data);
+
 						// Rewrite the slot and/or TG or neither
 						for (CRewrite* rewrite: m_dmrRFRewrites[i]) {
 							PROCESS_RESULT res = rewrite->process(data, trace);
@@ -652,6 +686,13 @@ int CDMRGateway::run()
 								result = res;
 								break;
 							}
+						}
+
+						if (result == PROCESS_RESULT::MATCHED && privateLocked && (int)i != m_lockedNet &&
+								m_conf.getDMRNetworkNumber(i) == 1U && data.getDstId() == dstId) {
+							data   = original;
+							result = PROCESS_RESULT::UNMATCHED;
+							continue;
 						}
 
 						if (result == PROCESS_RESULT::MATCHED) {
@@ -673,6 +714,32 @@ int CDMRGateway::run()
 								timer[slotNo]->setTimeout(rfTimeout);
 								timer[slotNo]->start();
 							}
+						}
+					}
+				}
+
+				// Send the call to the locked network as it is: everything in raw
+				// mode (unless a cross-mode rule has taken it), and otherwise a
+				// plain private call
+				if (result == PROCESS_RESULT::UNMATCHED && (rawLocked || privateLocked)) {
+					int i = m_lockedNet;
+					result = PROCESS_RESULT::IGNORED;
+
+					if (m_networkEnabled[i] && (m_dmrNetworks[i] != nullptr)) {
+						bool voice = isVoice(data);
+						if (!voice) {
+							rewrite(m_dmrSrcRewrites[i], data, trace);
+							m_dmrNetworks[i]->write(data);
+						} else if (m_trunkingEnabled || (m_extStatus[slotNo].m_status == DMRGW_STATUS::NONE) || (
+								m_extStatus[slotNo].m_status == DMRGW_STATUS::DMRNETWORK &&
+								m_extStatus[slotNo].m_dmrNetwork == (unsigned int)i)
+						) {
+							rewrite(m_dmrSrcRewrites[i], data, trace);
+							m_dmrNetworks[i]->write(data);
+							m_extStatus[slotNo].m_status = DMRGW_STATUS::DMRNETWORK;
+							m_extStatus[slotNo].m_dmrNetwork = i;
+							timer[slotNo]->setTimeout(rfTimeout);
+							timer[slotNo]->start();
 						}
 					}
 				}
@@ -769,12 +836,20 @@ int CDMRGateway::run()
 					// Rewrite the slot and/or TG or neither
 					bool rewritten = false;
 					for (CRewrite* rewrite: m_dmrNetRewrites[i]) {
+						// Raw mode keeps talkgroups and callers as they are;
+						// only IdRewrite still maps the radio's own ID back.
+						if (m_rawMode && !isCrossMode(i) && dynamic_cast<CRewriteDstId*>(rewrite) == nullptr)
+							continue;
+
 						PROCESS_RESULT ret = rewrite->process(data, trace);
 						if (ret == PROCESS_RESULT::MATCHED) {
 							rewritten = true;
 							break;
 						}
 					}
+
+					if (m_rawMode && !isCrossMode(i))
+						rewritten = true;
 
 					if (rewritten && !isSelected((int)i)) {
 						if (trace)
@@ -1451,36 +1526,45 @@ unsigned int CDMRGateway::getConfig(const std::string& name, unsigned char* buff
 	return (unsigned int)::strlen((char*)buffer);
 }
 
-// [General] StartNet is a network's Name, or the number in its [DMR Network n]
+// A network is named by its Name, or by the number in its [DMR Network n]
 // heading. The name is the safer choice: Pi-Star's dashboard renumbers the
 // headings when it saves the file.
-void CDMRGateway::startLock(const std::string& startNet)
+int CDMRGateway::findNetwork(const std::string& name) const
 {
-	if (startNet.empty() || startNet == "0")
-		return;
-
-	m_lockEnabled = true;
-
 	auto sameName = [](const std::string& a, const std::string& b) {
 		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
 			return ::tolower((unsigned char)x) == ::tolower((unsigned char)y);
 		});
 	};
 
-	int found = LOCK_NONE;
-	for (unsigned int i = 0; i < m_dmrNetworkCount && found == LOCK_NONE; i++) {
-		if (m_dmrNetworks[i] != nullptr && sameName(m_dmrName[i], startNet))
-			found = (int)i;
+	for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
+		if (m_dmrNetworks[i] != nullptr && sameName(m_dmrName[i], name))
+			return (int)i;
 	}
 
-	if (found == LOCK_NONE && startNet.find_first_not_of("0123456789") == std::string::npos) {
-		unsigned int number = (unsigned int)::atoi(startNet.c_str());
-		for (unsigned int i = 0; i < m_dmrNetworkCount && found == LOCK_NONE; i++) {
+	if (!name.empty() && name.find_first_not_of("0123456789") == std::string::npos) {
+		unsigned int number = (unsigned int)::atoi(name.c_str());
+		for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
 			if (m_dmrNetworks[i] != nullptr && m_conf.getDMRNetworkNumber(i) == number)
-				found = (int)i;
+				return (int)i;
 		}
 	}
 
+	return LOCK_NONE;
+}
+
+void CDMRGateway::startLock(const std::string& startNet)
+{
+	m_rawMode = m_conf.getRawMode();
+	if (m_rawMode)
+		LogMessage("Raw mode is on: 9001-9006 lock a network, 9000 releases it");
+
+	if (startNet.empty() || startNet == "0")
+		return;
+
+	m_lockEnabled = true;
+
+	int found = findNetwork(startNet);
 	if (found == LOCK_NONE) {
 		LogWarning("Network lock is on, but StartNet=%s is not an enabled network: nothing is heard until you key one", startNet.c_str());
 		return;
@@ -1488,6 +1572,47 @@ void CDMRGateway::startLock(const std::string& startNet)
 
 	m_lockedNet = found;
 	LogMessage("Network lock is on, starting on [DMR Network %u] %s", m_conf.getDMRNetworkNumber(found), m_dmrName[found].c_str());
+}
+
+// Raw mode only: 0 releases the lock, 1-6 lock the network named by Select1-6
+void CDMRGateway::controlCode(unsigned int code)
+{
+	if (code == 0U) {
+		if (m_lockEnabled) {
+			m_lockEnabled = false;
+			m_lockedNet   = LOCK_NONE;
+			releaseSlots();
+			LogMessage("Network lock: released, all networks are heard");
+		}
+		return;
+	}
+
+	std::string name = m_conf.getSelect(code);
+	int net = name.empty() ? LOCK_NONE : findNetwork(name);
+	if (net == LOCK_NONE) {
+		static unsigned int warned = 0U;
+		if (warned != code)
+			LogWarning("Network lock: %u does nothing, Select%u does not name an enabled network", 9000U + code, code);
+		warned = code;
+		return;
+	}
+
+	m_lockEnabled = true;
+	selectNetwork(net);
+}
+
+// Pi-Star's own cross-mode links (DMR2YSF, DMR2NXDN) are [DMR Network 77] and 78
+bool CDMRGateway::isCrossMode(unsigned int net) const
+{
+	unsigned int number = m_conf.getDMRNetworkNumber(net);
+
+	return number == 77U || number == 78U;
+}
+
+void CDMRGateway::releaseSlots()
+{
+	for (unsigned int slotNo = 1U; slotNo < 3U; slotNo++)
+		m_extStatus[slotNo].m_status = DMRGW_STATUS::NONE;
 }
 
 void CDMRGateway::selectNetwork(int net)
@@ -1498,9 +1623,7 @@ void CDMRGateway::selectNetwork(int net)
 	m_lockedNet = net;
 
 	// Release any slot still held by another network
-	for (unsigned int slotNo = 1U; slotNo < 3U; slotNo++) {
-		m_extStatus[slotNo].m_status = DMRGW_STATUS::NONE;
-	}
+	releaseSlots();
 
 	if (net == LOCK_XLX)
 		LogMessage("Network lock: now on XLX");

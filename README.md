@@ -5,86 +5,122 @@ G4KLX's [DMRGateway](https://github.com/g4klx/DMRGateway) with an optional **net
 
 The design comes from **VE3RD**'s modified gateway for Pi-Star,
 [DMRGateway-6](https://github.com/ve3rd/DMRGateway-6). This is a new implementation of its network isolation
-on current G4KLX code. It does not include that gateway's basic mode.
+and numbering modes on current G4KLX code.
 
 ## What the network lock does
 
 The stock gateway lets any connected network take the radio. With the lock on, one network is selected and only
 that network is heard.
 
-* Add `StartNet=<name>` to `[General]`, where `<name>` is the `Name=` of a network, for example `StartNet=TGIF_Network`.
-  That network is selected at startup. Without it, or with `StartNet=0`, the gateway behaves like the stock one.
-* The number in a `[DMR Network <n>]` heading also works, but Pi-Star's dashboard renumbers the headings when it
-  saves the file. Use the name there.
-* Transmitting to a talkgroup that matches a network's rewrite or pass-all rules selects that network at once,
-  even during a hold. The selection does not expire. XLX counts as a network.
+* Transmitting to a number that belongs to a network selects it at once, even during a hold. The selection does
+  not expire. XLX and Pi-Star's cross-mode links count as networks.
 * Data calls (position reports, text messages) are delivered but do not move the lock.
 * Everything from other networks is dropped, including replies to a text message sent to them.
-* If `StartNet` names no enabled network, nothing is heard until one is keyed, and the log says so.
+* A 7 digit talkgroup that several networks accept goes to the **locked** network.
+* A private call to a plain number goes to the locked network, so you can answer someone you hear. A prefixed
+  number still goes where the prefix says. (Voice only: private data follows the rewrite rules.)
+* `9000` to `9006` are never sent to a network while the lock or raw mode is in use.
+* With the lock off, the gateway behaves like the stock one.
 
-## Status
+## Numbering modes
 
-Tested with a simulated radio and servers (`tests/netlock_test.py`), and on air on a simplex hotspot
-(Pi 4, Pi-Star OS 2026.11.28.1) with BrandMeister, TGIF and MNet. Not tested: duplex, XLX on air, dynamic
-talkgroup rules, voice announcements, remote commands, trunking.
+| Mode | Key | Reaches |
+|---|---|---|
+| 8 digit | `14031665` | TG 31665 on network 4. 7 digit talkgroups are keyed as they are. Network 6 stops at TG 777215. |
+| 7 digit | `4031665` | TG 31665 on network 4. No 7 digit talkgroups or 7 digit private IDs. |
+| Raw | `9004`, then `31665` | `9001`-`9006` lock a network; plain numbers go to it unchanged. `9000` releases. |
 
-A Pi-Star OS upgrade replaces a manually installed gateway: run `rebuild` afterwards.
+* Networks are numbered 1 to 6.
+* In 8 and 7 digit modes, a plain number that no other rule takes goes to the main network (DMR Network 1). A
+  mistyped number is not rejected: check on the dashboard what you sent if you hear the wrong network.
+* In those modes one network can also be set as a **raw network**, taking plain numbers in place of a prefix.
+  Plain private calls then go to it, even when another network is locked.
+* In raw mode, after `9000` all networks are heard and plain numbers go to the main network. Cross-mode numbers
+  keep working in raw mode.
+* A simplex hotspot cannot hear you while it transmits. If a code does not take, wait for a gap.
+
+### Parrot (8 digit mode, 1 = BrandMeister, 4 = TGIF)
+
+| Network | Call type | Key |
+|---|---|---|
+| TGIF | group | `14009990` or `14031000` |
+| TGIF | private | `14009990` |
+| BrandMeister | private | `11009990` or `11310997` |
+
+Seen working on air: TGIF `14009990` (group and private), BrandMeister `11310997` and `310997`.
 
 ## Install on Pi-Star
 
-1. On the dashboard, set up your DMR networks (server, ID, password). Turn automatic updates off if you do not
-   want an upgrade to replace the gateway unannounced.
+1. On the dashboard, set up your DMR networks (server, ID, password) and check that you can talk through them.
+   Turn automatic updates off if you do not want an upgrade to replace the gateway unannounced.
 2. Log in with SSH and run these one at a time (short lines survive copying):
 
        R=https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock
        wget -O netlock-setup.sh $R/network-lock/install/netlock-setup.sh
        sudo sh netlock-setup.sh
 
-The script asks for a numbering mode, a dialing prefix for each network and the network to start on. It builds the
-gateway on the hotspot, replaces the rewrite rules of the networks you give a prefix (catch-all `PassAll` lines are
-kept), and installs it. It never asks for passwords and does not add or remove networks. Run it again after adding
-a network.
+A menu opens. It uses the `dialog` program, which is added while the script runs and removed again
+(`NL_UI=text` asks the same questions as plain text).
 
-The gateway must already be running, so DMR has to be set to go through it on the dashboard; otherwise the script
-stops without changing anything. If the new gateway does not stay running, the previous one is put back, the script
-says whether it is running, and the gateway's messages are saved in `/home/pi-star/netlock/last-failure.log`.
+| Menu | Command | What it does |
+|---|---|---|
+| Install | `sudo sh netlock-setup.sh install` | ask, build, install |
+| Change settings | `sudo sh netlock-setup.sh settings` | ask, and change only the settings: no compiling |
+| Reinstall | `sudo sh netlock-setup.sh reinstall` | install again, settings kept; builds only if something changed |
+| Restore | `sudo sh netlock-setup.sh restore` | put Pi-Star's own gateway back |
+| Help | | how the modes and dialing work |
+| | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
 
-| Command | What it does |
-|---|---|
-| `sudo sh netlock-setup.sh` | ask, build, install |
-| `sudo sh netlock-setup.sh settings` | ask, and change only the settings: no compiling (our gateway must be installed) |
-| `sudo sh netlock-setup.sh rebuild` | build and install, keeping the settings |
-| `sudo sh netlock-setup.sh reinstall` | like `rebuild`, but reuses the last build if nothing changed |
-| `sudo sh netlock-setup.sh restore` | put the stock gateway back |
+You choose the numbering mode, whether the script writes the rewrite rules (the default) or shows you what to
+enter on the DMR Policy page, a number for each network and where to start. A summary with your own dialing
+examples comes before anything changes. It never asks for passwords and does not add or remove networks.
 
-To swap between the stock gateway and this one, use `restore` and then `reinstall`. When `restore` asks about
-restoring the settings, answer `n`, or your prefixes and `StartNet` are replaced by the old ones.
+The gateway must already be running, so DMR has to be set to go through it on the dashboard. If the new gateway
+does not stay running, the previous one is put back, and its messages are saved in
+`/home/pi-star/netlock/last-failure.log`.
 
-## Numbering
+**After a Pi-Star update** the stock gateway is back: choose Reinstall. The script only replaces stock version
+`20261028`; with any other it changes nothing.
 
-| Mode | Key | Reaches | Prefixes |
-|---|---|---|---|
-| 8 digit | `14031665` | TG 31665 on the network with prefix 4 | 1 to 6 (prefix 6 stops at TG 777215, the radio's limit) |
-| 7 digit | `4031665` | TG 31665 on the network with prefix 4 | 1 to 9 |
+## What it writes
 
-Unless a network runs raw, a number with no prefix goes to the main network (DMR Network 1). A mistyped number is not rejected: it usually
-lands there too, and the lock follows it. If you hear the wrong network, check on the dashboard what you sent.
-
-### Raw mode
-
-One network can take plain talkgroup numbers: no prefix and no translation, in either numbering mode. The setup
-asks which one (`0` for none, which is the default). The other networks keep their prefixes. Plain private calls go
-to the raw network too; in 7 digit mode only numbers of up to 6 digits, since longer ones overlap the prefixes.
-A plain number then selects the raw network for the lock, as any keyed number does.
+* `[General]`: `StartNet=<network name>` (`0` = lock off); in raw mode `RawMode=1` and `Select1` to `Select6`
+  naming the network each of `9001`-`9006` locks. Names are used because the dashboard renumbers
+  `[DMR Network <n>]` headings.
+* For each network you number: its rewrite rules (8 and 7 digit modes), and `PassAllPC=2` so private replies
+  reach the radio as private calls. The main network also gets `PassAllTG=2`.
 
 ## Working with the dashboard
 
-* Saving settings there renumbers the `[DMR Network n]` headings. `StartNet` uses names, so this does not matter.
-  Changing a network's name, or its server, can change the name: run the script again.
-* A network added on the dashboard gets no rules until you run the script or write them in DMR Policy.
+* Changing a network's name or server can change the name: run Change settings again.
+* A network added on the dashboard gets no rules until you run Change settings or write them in DMR Policy.
 * DMR Policy describes the stock gateway: it does not know about the lock.
-* Do not delete the rules DMR Policy calls "never reached" (`1000001` and up on networks other than the main one).
+* Do not delete rules DMR Policy calls "never reached" (`1000001` and up on networks other than the main one).
   They are what lets you hear those talkgroups.
+
+## Status
+
+The behaviour above is covered by simulated tests (`tests/`), apart from the points under "not tried". On air on
+a simplex hotspot (Pi 4, Pi-Star OS 2026.11.29.1) with BrandMeister, TGIF and MNet: 8 digit and raw modes,
+private calls and parrot, a 7 digit call staying on the locked network, and Install and Change settings from the
+menu.
+
+**Not tried on a Pi:** Reinstall and Restore with this menu, entering the rules yourself, 7 digit mode,
+cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice announcements, remote commands,
+trunking.
+
+## Changes
+
+### 2026-11-30
+* Raw mode with `9001`-`9006` and `9000`; the codes are no longer sent to networks.
+* The locked network gets first claim on 7 digit talkgroups and on plain private voice calls.
+* Setup is a guided menu with help; you may enter the rewrite rules yourself.
+* `SrcRewrite` lines are replaced by `PassAllPC=2`: private replies now arrive as private calls.
+* The main network accepts its own prefix for private calls. 7 digit mode numbers are limited to 1-6.
+* Restore keeps your current settings unless you ask for the old ones.
+
+**Upgrading from the earlier version:** download the script again, choose **Reinstall** (it builds the new
+gateway), then **Change settings** to write the new rules.
 
 ---
 

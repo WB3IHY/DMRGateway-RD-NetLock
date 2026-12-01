@@ -13,7 +13,7 @@ BODY = open(SCRIPT).read().replace('\nmain "$@"\n', '\n')
 def rules(mode, name, raw):
     num, _, prefix = t.NETS[name]
     digit = str(prefix % 10)
-    return subprocess.run(['sh', '-c', BODY + '\nrules %d %s %d N0CALL %d 1' % (mode, digit, num, name == raw)],
+    return subprocess.run(['sh', '-c', BODY + '\nrules %d %s %d %d 1' % (mode, digit, num, name == raw)],
                           capture_output=True, text=True, check=True).stdout.split()
 
 

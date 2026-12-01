@@ -112,7 +112,7 @@ for label, change, want in [
 # settings: change the file only, never the program
 def settings(version, new, answer='y', pids=('10', '10', '10', '20')):
     call = ('version_of() { echo %s; }; configure() { printf "%s" > "$3"; }; need_listener() { :; }; '
-            'yesno() { [ %s = y ]; }; HOSTINI=x; change_settings') % (version, new, answer)
+            'yesno() { [ %s = y ]; }; HOSTINI=x; : > "$T/work/summary"; change_settings') % (version, new, answer)
     return run(list(pids), call=call)
 
 

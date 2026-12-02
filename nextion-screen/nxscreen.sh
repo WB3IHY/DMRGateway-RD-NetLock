@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install or remove the TGIF Nextion screen support on Pi-Star OS (Beta).
-#   sudo sh nxscreen.sh install DIR    DIR holds the built nxlistener and, if not yet installed, user.csv
+#   sudo sh nxscreen.sh install DIR    DIR holds the built nxlistener; the user list is downloaded if needed
 #   sudo sh nxscreen.sh remove
 #   sh nxscreen.sh status
 # GPL v2 or later.
@@ -25,15 +25,23 @@ do_install() {
 		die "DMRIdFile in $INI has a value this script does not expect. Nothing was changed."
 	list=$from/user.csv
 	[ -f "$list" ] || list=$D/user.csv
-	head -n 1 "$list" 2>/dev/null | grep -q RADIO_ID || die "no RadioID user.csv in '$from'. Nothing was changed."
+	if [ ! -f "$list" ]; then
+		say "Downloading the user list..."
+		list=$from/user.csv
+		sh "$HERE/nxlist.sh" "$list" || die "no user list. Nothing was changed."
+	fi
+	head -n 1 "$list" | grep -q RADIO_ID || die "$list is not a user list with RadioID's columns. Nothing was changed."
 
 	set -e
 	mkdir -p "$D"
 	chmod 755 "$D"
 	install -m 755 "$from/nxlistener" "$D/nxlistener.new"
 	mv "$D/nxlistener.new" "$D/nxlistener"
-	[ "$list" = "$D/user.csv" ] || install -m 644 "$list" "$D/user.csv"
-	for f in nxwatch.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
+	if [ "$list" != "$D/user.csv" ]; then
+		install -m 644 "$list" "$D/user.csv"
+		[ ! -f "$from/list.checked" ] || cp -p "$from/list.checked" "$D/list.checked"
+	fi
+	for f in nxwatch.sh nxlist.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
 		[ "$HERE" = "$D" ] || install -m 755 "$HERE/$f" "$D/$f"
 	done
 	if [ ! -d "$PERIODIC" ]; then

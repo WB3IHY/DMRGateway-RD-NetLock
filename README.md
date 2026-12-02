@@ -69,6 +69,7 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 | Reinstall | `sudo sh netlock-setup.sh reinstall` | install again, settings kept; builds only if something changed |
 | Restore | `sudo sh netlock-setup.sh restore` | put Pi-Star's own gateway back |
 | Help | | how the modes and dialing work |
+| TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove` |
 | | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
 
 You choose the numbering mode, whether the script writes the rewrite rules (the default) or shows you what to
@@ -81,6 +82,25 @@ does not stay running, the previous one is put back, and its messages are saved 
 
 **After a Pi-Star update** the stock gateway is back: choose Reinstall. The script only replaces stock version
 `20261028`; with any other it changes nothing.
+
+## TGIF Nextion screen
+
+For hotspots with the TGIF Nextion screen file, set up on the dashboard as a Nextion display with screen layout 3.
+Menu item 6 builds `nextion-screen/` on the hotspot and installs it in `/home/nextion-screen`. It can be used
+with or without the gateway above; the screen's top line (network name) needs the gateway.
+
+* A listener answers the screen's requests from MQTT and sends the heartbeat it waits for. It never runs the
+  commands the screen sends.
+* The list of DMR users (callsign, name, city, state, country) is downloaded from `pistar.uk` at install and
+  every night between 4 and 5 am. A download that looks wrong is ignored and the old list stays.
+* Pi-Star points the display back at its own shorter list at every boot; a small root helper changes that
+  setting again and restarts only the display program.
+* After a Pi-Star update it comes back within 15 minutes. To do that the installer keeps a copy of
+  `/etc/periodic` under `/data/etc`; while it is there, scheduled tasks added by a later update would not run.
+* Remove puts the display setting back and deletes what was added.
+
+Working so far: the main screen during and after DMR calls. Not yet: the Lastheard and Last 8 Heard pages.
+Other modes are covered by simulated tests only.
 
 ## What it writes
 
@@ -128,6 +148,8 @@ trunking.
 ## Changes
 
 ### 2026-12-02
+* TGIF Nextion screen support (`nextion-screen/`, menu item 6). Tried on one Pi 4: main screen on DMR calls,
+  reboot, list download. **Not tried:** Remove, recovery after a real Pi-Star update, the menu item itself.
 * New MQTT topics `dmr-gateway/network` (retained, the active network) and `dmr-gateway/keyup` (every key-up);
   see "What it publishes". Asked for by VE3RD for the Nextion screen. Tested with `tests/mqtt_publish_test.py`.
 

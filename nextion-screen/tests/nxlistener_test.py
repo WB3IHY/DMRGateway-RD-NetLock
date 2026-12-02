@@ -234,6 +234,20 @@ def main(binary):
         time.sleep(0.5)
         check('odd and short messages leave it running', proc.poll(), None)
         check('still answers afterwards', len(answers(9, 'getDMRnetwork.sh')), 1)
+        early = open(tmp + '/early', 'w')
+        waiter = subprocess.Popen([binary, '-p', '1884'], stdout=early, stderr=subprocess.STDOUT)
+        time.sleep(2.5)
+        check('no broker yet: waits instead of quitting', waiter.poll(), None)
+        with open(tmp + '/late.conf', 'w') as f:
+            f.write('user root\nlistener 1884 127.0.0.1\nallow_anonymous true\n')
+        late = subprocess.Popen(['mosquitto', '-c', tmp + '/late.conf'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(15)
+        said = open(tmp + '/early').read()
+        check('connects when the broker appears, said it was waiting once',
+              (said.count('waiting for the broker'), 'connected' in said), (1, True))
+        for p in (waiter, late):
+            p.terminate()
+            p.wait(10)
     finally:
         proc.terminate()
         try:

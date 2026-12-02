@@ -7,6 +7,7 @@
 #    server has rebuilt it, and spread so hotspots do not all ask at once).
 # GPL v2 or later.
 
+umask 022
 DIR=${NX_DIR:-/home/nextion-screen}
 INI=${NX_INI:-/etc/mmdvmhost/MMDVM-Display.ini}
 STOCK=${NX_STOCK:-/etc/mmdvmhost/DMRIds.dat}

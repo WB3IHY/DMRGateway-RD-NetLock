@@ -460,10 +460,20 @@ int main(int argc, char** argv)
 	::mosquitto_connect_callback_set(g_mosq, onConnect);
 	::mosquitto_message_callback_set(g_mosq, onMessage);
 	::mosquitto_reconnect_delay_set(g_mosq, 1, 30, true);
-	if (::mosquitto_connect_async(g_mosq, address.c_str(), port, 60) != MOSQ_ERR_SUCCESS) {
-		::fprintf(stderr, "cannot connect to %s:%d\n", address.c_str(), port);
-		return 1;
+	// At boot this can start before the broker does: wait for it. Later drops reconnect by themselves.
+	int rc, tries = 0;
+	while (g_run && (rc = ::mosquitto_connect_async(g_mosq, address.c_str(), port, 60)) != MOSQ_ERR_SUCCESS) {
+		if (rc == MOSQ_ERR_INVAL) {
+			::fprintf(stderr, "cannot connect to %s:%d\n", address.c_str(), port);
+			return 1;
+		}
+		if (tries++ == 0)
+			say("waiting for the broker at %s:%d", address.c_str(), port);
+		for (int i = 0; i < 10 && g_run; i++)
+			::usleep(100000);
 	}
+	if (!g_run)
+		return 0;
 	::mosquitto_loop_start(g_mosq);
 
 	say("started, heartbeat every %d s", seconds);

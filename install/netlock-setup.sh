@@ -17,6 +17,8 @@
 #   rebuild    build and install, keep the settings
 #   reinstall  the same, but use the gateway built last time if nothing changed
 #   restore    put the stock gateway back
+#   screen     install or update support for the TGIF Nextion screen
+#   screen-status, screen-remove
 #   sh netlock-setup.sh config DMRGateway.ini MMDVM-Host.ini
 #                                      only ask, and print the new settings
 #
@@ -54,6 +56,7 @@ yesno() {   # yesno "question" y|n  -> exit status
 }
 
 UI=text
+QUIT=
 RAWMARK="Raw mode is on"          # in gateways that have raw mode
 
 stop() { say ""; say "Stopped. Nothing was changed."; exit 1; }
@@ -869,7 +872,108 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 		restore)
 			restore
 			;;
+		screen)
+			screen_install
+			;;
+		screen-status)
+			screen_status
+			;;
+		screen-remove)
+			screen_remove
+			;;
 	esac
+}
+
+# Support for the TGIF Nextion screen: the program in nextion-screen/, installed by its own script.
+SCREEN_DIR=/home/nextion-screen
+DISPLAYINI=/etc/mmdvmhost/MMDVM-Display.ini
+SCREEN_DEPS="build-base mosquitto-dev nlohmann-json"
+
+screen_preflight() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f /etc/pistar-os-release ] || die "this is not Pi-Star OS"
+	[ -f "$DISPLAYINI" ] && grep -qx 'ScreenLayout=3' "$DISPLAYINI" ||
+		die "the dashboard is not set up for a Nextion screen with screen layout 3, so
+nothing was changed. Set the display up on the dashboard, check that the screen
+shows something, then run this again."
+}
+
+screen_install() {
+	screen_preflight
+	note=""
+	case "$(version_of "$BIN")" in
+		*-RD) ;;
+		*) note="
+
+NetLock's gateway is not installed, so the screen's top line will not show the
+network. The rest works. You can install the gateway before or after this." ;;
+	esac
+	ui_yesno "Install screen support?" "For hotspots with the TGIF Nextion screen file.
+
+This builds a small program on the hotspot, downloads the list of DMR users from
+pistar.uk (and again every night), and keeps the display pointed at that list.
+It starts by itself after a reboot or a Pi-Star update (within 15 minutes of the
+update).$note
+
+Install now?" y || stop
+	fetch_source
+	[ -f "$WORK/src/nextion-screen/Makefile" ] || die "the download has no screen support in it"
+	say ""
+	say "Installing the compiler (removed again afterwards)..."
+	( umask 022; /sbin/apk update >/dev/null ) || die "cannot reach the package servers"
+	DEPS_ADDED=1
+	( umask 022; /sbin/apk add --virtual .netlock-build $SCREEN_DEPS ) >"$WORK/apk.log" 2>&1 ||
+		{ tail -5 "$WORK/apk.log" >&2; die "the compiler did not install"; }
+	# not under $WORK: nothing in /tmp may be run
+	mkdir -p "$HOME_DIR"
+	rm -rf "$HOME_DIR/screen-build"
+	cp -R "$WORK/src/nextion-screen" "$HOME_DIR/screen-build"
+	rm -f "$HOME_DIR/screen-build/nxlistener"
+	say "Building (a few minutes on a Pi Zero or Pi 1)..."
+	( cd "$HOME_DIR/screen-build" && make ) >"$HOME_DIR/screen-build.log" 2>&1 ||
+		{ tail -15 "$HOME_DIR/screen-build.log" >&2; die "the build failed, so nothing was changed.
+Full log: $HOME_DIR/screen-build.log"; }
+	sh "$HOME_DIR/screen-build/nxscreen.sh" install "$HOME_DIR/screen-build" || die "screen support was not installed."
+	rm -rf "$HOME_DIR/screen-build"
+	say "Checking that it runs..."
+	sleep 20
+	if pidof nxlistener >/dev/null; then
+		say "Done. Make a call and check that the screen fills in."
+	else
+		die "it was installed but the program is not running. See:
+  sudo sh netlock-setup.sh screen-status"
+	fi
+}
+
+screen_status() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f "$SCREEN_DIR/nxscreen.sh" ] || { say "Screen support is not installed."; return 0; }
+	sh "$SCREEN_DIR/nxscreen.sh" status >&2 || true
+}
+
+screen_remove() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f "$SCREEN_DIR/nxscreen.sh" ] || die "screen support is not installed, so nothing was changed."
+	ui_yesno "Remove screen support?" "Remove the screen program and its user list, and put the display back as
+Pi-Star sets it?" n || stop
+	sh "$SCREEN_DIR/nxscreen.sh" remove || die "it was not completely removed."
+}
+
+screen_menu() {
+	pick=1
+	while :; do
+		if [ -f "$SCREEN_DIR/nxscreen.sh" ]; then now="Screen support is installed."; else now="Screen support is not installed."; fi
+		pick=$(ui_menu "TGIF Nextion screen" "$now" "$pick" \
+			1 "Install or update" 2 "Status: is it running" 3 "Remove" B "Back") || return 0
+		case "$pick" in
+			1) what=screen ;;
+			2) what=screen-status ;;
+			3) what=screen-remove ;;
+			*) return 0 ;;
+		esac
+		run_task "$what"
+		[ -z "$QUIT" ] || return 0
+	done
 }
 
 # One line about what is installed now.
@@ -914,6 +1018,7 @@ menu() {
 			3 "Reinstall: after a Pi-Star update, settings kept" \
 			4 "Restore: put Pi-Star's own gateway back" \
 			5 "Help: how the modes and dialing work" \
+			6 "TGIF Nextion screen: install, status, remove" \
 			Q "Quit") || return 0
 		case "$choice" in
 			1) what=install ;;
@@ -921,25 +1026,32 @@ menu() {
 			3) what=reinstall ;;
 			4) what=restore ;;
 			5) ( help_menu ) || true; continue ;;
+			6) screen_menu; [ -z "$QUIT" ] || return 0; continue ;;
 			Q) return 0 ;;
 		esac
-		[ "$UI" = dialog ] && clear
-		# Each task in its own shell, so a stop returns here and tidies up
-		set +e
-		(
-			set -e
-			WORK=$(mktemp -d)
-			DEPS_ADDED=0
-			UI_ADDED=0
-			trap cleanup EXIT
-			trap 'exit 1' INT TERM HUP
-			task "$what"
-		)
-		set -e
-		say ""
-		printf 'Press Enter to go back to the menu: ' >&2
-		IFS= read -r a || return 0
+		run_task "$what"
+		[ -z "$QUIT" ] || return 0
 	done
+}
+
+# Each task in its own shell, so a stop returns to the menu and tidies up. Sets QUIT when there is no more input.
+# Never call this (or screen_menu) in an "||" or "if": the shell would then ignore "set -e" inside the task.
+run_task() {
+	[ "$UI" = dialog ] && clear
+	set +e
+	(
+		set -e
+		WORK=$(mktemp -d)
+		DEPS_ADDED=0
+		UI_ADDED=0
+		trap cleanup EXIT
+		trap 'exit 1' INT TERM HUP
+		task "$1"
+	)
+	set -e
+	say ""
+	printf 'Press Enter to go back to the menu: ' >&2
+	IFS= read -r a || QUIT=1
 }
 
 main() {
@@ -958,13 +1070,14 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
-		install|settings|rebuild|reinstall|restore)
+		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
-			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore or config)"
+			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore, screen,
+screen-status, screen-remove or config)"
 			;;
 	esac
 }

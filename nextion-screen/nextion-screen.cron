@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run every 15 minutes. A Pi-Star update replaces the system partition and with it the service: put it back.
+# This file is kept under /data/etc/periodic, which survives updates.
+D=/home/nextion-screen
+[ -f "$D/nxwatch.sh" ] || exit 0
+[ -x /etc/init.d/nextion-screen ] || install -m 755 "$D/nextion-screen.init" /etc/init.d/nextion-screen
+[ -e /etc/runlevels/default/nextion-screen ] || /sbin/rc-update add nextion-screen default >/dev/null 2>&1
+/sbin/rc-service nextion-screen status >/dev/null 2>&1 || /sbin/rc-service nextion-screen start >/dev/null 2>&1

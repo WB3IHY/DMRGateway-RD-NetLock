@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+
+name="nextion-screen"
+description="TGIF Nextion screen support"
+supervisor="supervise-daemon"
+command="/bin/sh"
+command_args="/home/nextion-screen/nxwatch.sh"
+respawn_delay=5
+
+depend() {
+	after pistar-mcp
+}

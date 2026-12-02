@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Test nxlistener against a real broker with a fake screen. Everything is on 127.0.0.1.
+
+From src/DMRGateway/nextion-screen, in the build root with no outside network:
+    ENTER_OPTS=--unshare-net ../../../build/enter.sh sh -c 'cd /src/DMRGateway/nextion-screen && python3 -u tests/nxlistener_test.py ./nxlistener'
+"""
+import re, socket, struct, subprocess, sys, tempfile, time
+
+
+def text(s):
+    return struct.pack('>H', len(s)) + (s if isinstance(s, bytes) else s.encode())
+
+
+def packet(kind, body):
+    n, length = len(body), b''
+    while True:
+        byte, n = n % 128, n // 128
+        length += bytes([byte | (0x80 if n else 0)])
+        if not n:
+            return bytes([kind]) + length + body
+
+
+class Client:
+    def __init__(self, name):
+        self.s = socket.create_connection(('127.0.0.1', 1883), 10)
+        self.s.sendall(packet(0x10, text('MQTT') + bytes([4, 2]) + struct.pack('>H', 0) + text(name)))
+        self.buf = b''
+
+    def subscribe(self, topic):
+        self.s.sendall(packet(0x82, struct.pack('>H', 1) + text(topic) + b'\0'))
+
+    def publish(self, topic, payload, retain=False):
+        if isinstance(payload, str):
+            payload = payload.encode()
+        self.s.sendall(packet(0x30 | (1 if retain else 0), text(topic) + payload))
+
+    def read(self, seconds):
+        """[(topic, payload bytes)] arriving in the next `seconds`."""
+        got, end = [], time.time() + seconds
+        while time.time() < end:
+            self.s.settimeout(max(0.05, end - time.time()))
+            try:
+                data = self.s.recv(4096)
+            except socket.timeout:
+                break
+            if not data:
+                break
+            self.buf += data
+            while len(self.buf) >= 2:
+                n, mult, i = 0, 1, 1
+                while i < len(self.buf):
+                    n += (self.buf[i] & 127) * mult
+                    mult *= 128
+                    i += 1
+                    if not self.buf[i - 1] & 128:
+                        break
+                if self.buf[i - 1] & 128 or len(self.buf) < i + n:
+                    break
+                kind, body, self.buf = self.buf[0] >> 4, self.buf[i:i + n], self.buf[i + n:]
+                if kind == 3:
+                    tl = struct.unpack('>H', body[:2])[0]
+                    got.append((body[2:2 + tl].decode(), body[2 + tl:]))
+        return got
+
+
+failures = 0
+
+
+def check(label, got, want):
+    global failures
+    ok = got == want
+    failures += not ok
+    print('%s %s' % ('PASS' if ok else 'FAIL', label) + ('' if ok else '\n       got  %r\n       want %r' % (got, want)))
+
+
+def request(number, command, prefix=b'\xf1'):
+    return prefix + bytes([number]) + ('sudo /usr/local/etc/Nextion_Support/' + command).encode()
+
+
+def main(binary):
+    tmp = tempfile.mkdtemp()
+    with open(tmp + '/mosquitto.conf', 'w') as f:
+        f.write('user root\nlistener 1883 127.0.0.1\nallow_anonymous true\n')
+    broker = subprocess.Popen(['mosquitto', '-c', tmp + '/mosquitto.conf'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(8)
+    with open(tmp + '/temp', 'w') as f:
+        f.write('45000\n')
+    pub = Client('screen')
+    # the gateway's retained message exists before the listener starts
+    pub.publish('dmr-gateway/network', '{"network":{"locked":true,"id":2,"name":"TGIF_Network"}}', retain=True)
+    time.sleep(1)
+    screen = Client('fakescreen')
+    screen.subscribe('display/nextion-in')
+    screen.read(0.5)
+    with open(tmp + '/ids', 'w') as f:
+        f.write('1000002\tN0BBB\tPat\n1000001\tN0AAA\tSam\n1000003\tN0CALL\tNobody\n')
+    log = open(tmp + '/log', 'w')
+    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids'], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
+        check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
+
+        def ask(number, command, prefix=b'\xf1', wait=1.2):
+            pub.publish('display/nextion-out', request(number, command, prefix))
+            return [p.decode() for t, p in screen.read(wait) if t == 'display/nextion-in'
+                    and p not in (b'MMDVM.status.val=24', b'click S0,1', b'status.val=25')]
+
+        # click S0,1 follows every answer too; count answers by their field
+        def answers(number, command, **kw):
+            pub.publish('display/nextion-out', request(number, command, kw.get('prefix', b'\xf1')))
+            return [p.decode() for t, p in screen.read(kw.get('wait', 1.2)) if t == 'display/nextion-in' and p.startswith(b'result')]
+
+        check('getDMRnetwork from the retained message', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
+        check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="113.0   45.0"'])
+        check('getlhtime before any call', answers(5, 'getlhtime.sh', wait=2.0), ['result05.txt="--:--/0.0|NA"'])
+        reply = [p.decode() for t, p in (pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh')) or screen.read(1.2))]
+        check('an answer is result, status.val=25, click S0,1',
+              [r for r in reply if not r.startswith('MMDVM.') and r != 'click S0,1' or r == 'click S0,1'][:1] and
+              ('status.val=25' in reply and 'result09.txt="DMR TGIF GW:2"' in reply), True)
+
+        pub.publish('dmr-gateway/keyup', '{"keyup":{"id":3,"name":"Mnet","slot":2,"src_id":1,"dst_id":15031665,"net_dst_id":31665,"group":true}}')
+        time.sleep(0.5)
+        check('a key-up changes the network', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR MNET GW:3"'])
+        pub.publish('dmr-gateway/network', '{"network":{"locked":false}}', retain=True)
+        time.sleep(0.5)
+        check('lock off gives NA', answers(9, 'getDMRnetwork.sh'), ['result09.txt="NA|NA|NA"'])
+
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2,"duration":1.08,"rssi":{"ave":-50,"max":-47,"min":-60},"slot":2}}')
+        time.sleep(0.5)
+        # the screen holds its updates for about 0.5 s after asking: nothing may arrive in that window
+        pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
+        early = [p for t, p in screen.read(0.7) if p.startswith(b'result')]
+        late = [p for t, p in screen.read(1.3)]
+        check('getlhtime is held back 0.7 s or more, then sent with status and click',
+              (early, any(p.startswith(b'result05') for p in late), b'status.val=25' in late), ([], True, True))
+        pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
+        pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
+        order = [p.split(b'.')[0] for t, p in screen.read(2.0) if p.startswith(b'result')]
+        check('a request arriving during the delay is answered first', order, [b'result09', b'result05'])
+        a = answers(5, 'getlhtime.sh', wait=2.0)
+        check('getlhtime after a DMR call', bool(a) and re.fullmatch(r'result05\.txt="\d\d:\d\d/1\.1\|DMR"', a[0]) is not None, True)
+        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":1}}')
+        pub.publish('host/json', '{"RSSI":{"value":-47}}')
+        pub.publish('host/json', 'not json')
+        time.sleep(0.5)
+
+        check('getlhd before any call',
+              [a for a in answers(1, 'getlhd.sh')], ['result01.txt="na|na|na|Heard|Data|Available|No Last"'])
+        rf = '{"DMR":{"action":"start","dst_id":14000215,"group":"yes","slot":2,"source":"rf","src_id":1000001,"src_info":"N0AAA"}}'
+        pub.publish('host/json', rf)
+        pub.publish('host/json', '{"RSSI":{"value":-47}}')
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2756,"duration":1.08,"rssi":{"ave":-53,"max":-47,"min":-90},"slot":2}}')
+        time.sleep(0.5)
+        a = answers(1, 'getlhd.sh')
+        check('getlhd after an RF call', bool(a) and re.fullmatch(r'result01\.txt="\d{4}-\d\d-\d\d\|\d\d:\d\d\|DMR\|N0AAA\|Sam\|N/A\|14000215\|N/A\|0\.3%"', a[0]) is not None, True)
+        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":14009990,"group":"yes","slot":2,"source":"network","src_id":9990,"src_info":"9990"}}')
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":10.2,"loss":1.6,"slot":2}}')
+        time.sleep(0.5)
+        a = answers(1, 'getlhd.sh')
+        check('getlhd after a network call from an unknown ID', bool(a) and re.fullmatch(r'result01\.txt="[\d-]+\|\d\d:\d\d\|DMR\|9990\|\|N/A\|14009990\|2%\|0\.0%"', a[0]) is not None, True)
+        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":1,"source":"network","src_id":1000003,"src_info":""}}')
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"loss":0.0,"slot":1}}')
+        time.sleep(0.5)
+        a = answers(1, 'getlhd.sh')
+        check('getlhd: no src_info, call and name come from the ID file (slot 1)', bool(a) and '|N0CALL|Nobody|N/A|9|0%|0.0%' in a[0], True)
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"slot":2}}')   # an end with no start
+        time.sleep(0.5)
+        a2 = answers(1, 'getlhd.sh')
+        check('an end with no start leaves the last call alone', a2, a)
+        # the last-8 pages: four callers each, newest first, one entry per callsign
+        a = answers(2, 'getLH8.sh 0')
+        check('getLH8 page 0: newest first, one entry per call', len(a) == 1 and re.fullmatch(
+            r'result02\.txt="\d\d:\d\d:\d\d DMR N0CALL Nobody NA \|\d\d:\d\d:\d\d DMR 9990 NoName NA \|\d\d:\d\d:\d\d DMR N0AAA Sam NA \|"', a[0]) is not None, True)
+        for i, call in enumerate(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9']):
+            pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":2,"source":"network","src_id":%d,"src_info":"%s"}}' % (100 + i, call))
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":1.0,"loss":0.0,"slot":2}}')
+        time.sleep(0.5)
+        p0, p1, p2, p3 = [answers(2, 'getLH8.sh %d' % n)[0] for n in range(4)]
+        check('getLH8 pages hold 4 each, newest first; an empty page is a lone |', (p0.count('|'), p0.split()[2], p1.count('|'), p2.count('|'), p3.count('|')), (4, 'A9', 4, 4, 1))
+        check('getLH8 page 4 and a bad page are not answered', answers(2, 'getLH8.sh 4') + answers(2, 'getLH8.sh 1;2'), [])
+        a = answers(1, 'getlhd.sh')
+        check('getlhd is the latest call', bool(a) and '|DMR|A9|NoName|' not in a[0] and '|DMR|A9||' in a[0], True)
+        pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14030093,"group":"yes","slot":2,"source":"network","src_id":3155780,"src_info":"KD8UJS"}}')
+        pub.publish('host/json', '{"Text":{"mode":"DMR","slot":2,"value":"KD8UJS Jonesville, MI MMDVM"}}')
+        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":35.7,"loss":0.0,"slot":2}}')
+        time.sleep(0.5)
+        a = answers(1, 'getlhd.sh')
+        check('a call joined part-way (late_entry) is recorded', bool(a) and '|DMR|KD8UJS||N/A|14030093|0%|0.0%' in a[0], True)
+        check('and it heads the last-8 list', answers(2, 'getLH8.sh 0')[0].split('"')[1].split()[2], 'KD8UJS')
+        pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14009050,"group":"yes","slot":2,"source":"network","src_id":3101210,"src_info":"W4END"}}')
+        pub.publish('host/json', '{"DMR":{"action":"lost","ber":0.0,"duration":11.46,"loss":12.6,"slot":2}}')
+        time.sleep(0.5)
+        a = answers(1, 'getlhd.sh')
+        check('a lost call is recorded with its loss', bool(a) and '|DMR|W4END||N/A|14009050|13%|0.0%' in a[0], True)
+        for label, number, command, prefix in [
+                ('restartMMDVM is never answered', 5, 'restartMMDVM.sh', b'\xf1'),
+                ('a command with shell characters', 9, 'getDMRnetwork.sh; reboot', b'\xf1'),
+                ('a command with a path trick', 9, '../../../bin/sh', b'\xf1'),
+                ('no reply wanted (F0)', 9, 'getDMRnetwork.sh', b'\xf0'),
+                ('reply number 0', 0, 'getDMRnetwork.sh', b'\xf1'),
+                ('reply number 40', 40, 'getDMRnetwork.sh', b'\xf1')]:
+            check('no answer: ' + label, answers(number, command, prefix=prefix), [])
+        def beats(seconds):
+            return sum(1 for t, p in screen.read(seconds) if p == b'MMDVM.status.val=24')
+
+        def mode(name):
+            pub.publish('host/json', '{"MMDVM":{"mode":"%s"}}' % name)
+            time.sleep(0.5)
+            screen.read(0.3)
+
+        mode('DMR')
+        check('no heartbeat while the host is in DMR mode', beats(3.0), 0)
+        check('requests are still answered then', len(answers(9, 'getDMRnetwork.sh')), 1)
+        mode('idle')
+        check('the heartbeat resumes at idle', beats(3.0) >= 2, True)
+        for name in ('D-Star', 'YSF', 'P25', 'NXDN', 'FM', 'POCSAG'):
+            mode(name)
+            check('no heartbeat in %s mode' % name, beats(2.0), 0)
+            mode('idle')
+            check('heartbeat back after %s' % name, beats(2.5) >= 1, True)
+        for name in ('lockout', 'error'):
+            mode('DMR')
+            mode(name)
+            check('%s shows the main page: heartbeat sent' % name, beats(2.5) >= 1, True)
+        mode('YSF')
+        pub.publish('display/nextion-out', request(5, 'restartMMDVM.sh'))
+        check('restartMMDVM from the screen brings the heartbeat back', beats(3.0) >= 2, True)
+        second = subprocess.run([binary], capture_output=True, timeout=10)
+        check('a second copy refuses to start', (second.returncode, b'already running' in second.stderr), (3, True))
+        check('the first copy keeps running', proc.poll(), None)
+        pub.publish('display/nextion-out', b'reboot')
+        pub.publish('display/nextion-out', b'\xf1')
+        pub.publish('display/nextion-out', b'')
+        time.sleep(0.5)
+        check('odd and short messages leave it running', proc.poll(), None)
+        check('still answers afterwards', len(answers(9, 'getDMRnetwork.sh')), 1)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        broker.terminate()
+    log.flush()
+    print('--- listener output ---')
+    print(open(tmp + '/log').read()[-1500:])
+    print('%d failure(s)' % failures)
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1]))

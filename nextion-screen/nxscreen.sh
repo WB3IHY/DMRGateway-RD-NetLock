@@ -5,6 +5,7 @@
 #   sh nxscreen.sh status
 # GPL v2 or later.
 
+umask 022
 D=/home/nextion-screen                     # /home survives Pi-Star updates
 INI=/etc/mmdvmhost/MMDVM-Display.ini
 STOCK=/etc/mmdvmhost/DMRIds.dat
@@ -57,7 +58,7 @@ do_install() {
 	rc-update add nextion-screen default >/dev/null
 	rc-service nextion-screen stop >/dev/null 2>&1 || true
 	rc-service nextion-screen start >/dev/null
-	say "Installed. The screen will restart once."
+	say "Installed. The screen may restart once."
 }
 
 do_remove() {

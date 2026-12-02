@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Test the screen support part of install/netlock-setup.sh with stand-ins, in plain text mode.
+
+    python3 tests/nxsetup_test.py [shell]
+"""
+import os, subprocess, sys, tempfile
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'install', 'netlock-setup.sh')
+BODY = open(SCRIPT).read().replace('\nmain "$@"\n', '\n')
+BODY = BODY.replace('/sbin/apk', 'apk').replace('/etc/pistar-os-release', '$T/release')
+SHELL = sys.argv[1] if len(sys.argv) > 1 else 'sh'
+failures = 0
+
+STUBS = r'''
+HOME_DIR=$T/home; BIN=$T/bin; SCREEN_DIR=$T/screen; DISPLAYINI=$T/display.ini
+NL_SRC=$T/src; NL_UI=text
+id() { echo 0; }
+sleep() { :; }
+version_of() { cat "$T/version"; }
+apk() { echo "apk $*" >>"$T/did"; }
+make() { echo make >>"$T/did"; [ ! -f "$T/nobuild" ] && : >nxlistener; }
+pidof() { [ -f "$T/screen/nxscreen.sh" ] && echo 42; }
+'''
+# stands in for nxscreen.sh: notes how it was called, and "installs" itself
+NXSCREEN = '''echo "nxscreen $1 $2" >>"$T/did"
+[ "$1" = install ] && [ -f "$2/nxlistener" ] && mkdir -p "$T/screen" && cp "$0" "$T/screen/nxscreen.sh"
+[ "$1" = remove ] && rm -rf "$T/screen"
+exit 0
+'''
+
+
+def check(label, ok, detail=''):
+    global failures
+    failures += not ok
+    print('%s %s' % ('PASS' if ok else 'FAIL', label) + ('' if ok else '\n       ' + str(detail)[-2000:]))
+
+
+def setup(layout='3', version='20261028-RD'):
+    d = tempfile.mkdtemp()
+    os.makedirs(d + '/src/nextion-screen')
+    for name, text in (('release', ''), ('version', version), ('did', ''), ('display.ini', 'ScreenLayout=%s\n' % layout),
+                       ('src/nextion-screen/Makefile', ''), ('src/nextion-screen/nxscreen.sh', NXSCREEN)):
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
+    return d
+
+
+def run(d, call, typed=''):
+    p = subprocess.run([SHELL, '-c', BODY + STUBS + call], env=dict(os.environ, T=d), input=typed,
+                       capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stderr, open(d + '/did').read()
+
+
+d = setup()
+rc, err, did = run(d, 'main screen', 'y\n')
+check('install: builds and runs the screen installer', rc == 0 and 'make\n' in did and
+      'nxscreen install %s/home/screen-build' % d in did and 'Done.' in err, err + did)
+check('install: compiler removed again', 'apk del .netlock-build' in did, did)
+check('install: build folder tidied', not os.path.exists(d + '/home/screen-build'))
+check('install: gateway present, no warning', 'will not show the' not in err, err)
+rc, err, did = run(d, 'main screen-remove', 'y\n')
+check('remove', rc == 0 and 'nxscreen remove' in did and not os.path.exists(d + '/screen'), err + did)
+rc, err, did = run(d, 'main screen-remove', 'y\n')
+check('remove when not installed: says so', rc != 0 and 'not installed' in err, err)
+
+d = setup(version='20261028')
+rc, err, did = run(d, 'main screen', 'n\n')
+check('stock gateway: warned, and "no" changes nothing', rc != 0 and 'will not show the' in err and did == '', err + did)
+
+d = setup(layout='0')
+rc, err, did = run(d, 'main screen', 'y\n')
+check('wrong screen layout: refused, nothing done', rc != 0 and 'nothing was changed' in err and did == '', err + did)
+
+d = setup()
+open(d + '/nobuild', 'w').close()
+rc, err, did = run(d, 'main menu', '6\n1\ny\n\nB\nQ\n')
+check('menu, build fails: says so', 'the build failed' in err, err)
+check('menu, build fails: installer never run', 'nxscreen' not in did, did)
+check('menu, build fails: compiler removed, back to the menu', 'apk del .netlock-build' in did and rc == 0,
+      (rc, err, did))
+
+d = setup()
+rc, err, did = run(d, 'main menu', '6\n1\ny\n\n2\n\nB\nQ\n')
+check('menu: install then status', rc == 0 and 'nxscreen install' in did and 'nxscreen status' in did, err + did)
+rc, err, did = run(setup(), 'main menu', '6\n2\n')
+check('menu: input ends, menu leaves', rc == 0, (rc, err))
+
+print('%d failure(s)' % failures)
+sys.exit(1 if failures else 0)

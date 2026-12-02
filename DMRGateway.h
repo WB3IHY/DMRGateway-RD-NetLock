@@ -35,6 +35,7 @@
 #include "Conf.h"
 #include "GPSD.h"
 
+#include <chrono>
 #include <string>
 
 enum class DMRGW_STATUS {
@@ -107,6 +108,7 @@ private:
 	bool                   m_lockEnabled;
 	bool                   m_rawMode;
 	int                    m_lockedNet;
+	std::chrono::steady_clock::time_point m_lastKeyup[3U];
 	CRemoteControl*        m_remoteControl;
 
 	bool createMMDVM();
@@ -130,6 +132,8 @@ private:
 	void startLock(const std::string& startNet);
 	void selectNetwork(int net);
 	bool isSelected(int net) const;
+	void publishNetwork();
+	void publishKeyup(int net, const CDMRData& data, unsigned int dialedDst);
 	int  findNetwork(const std::string& name) const;
 
 	// Raw mode ([General] RawMode) and the 9000-9006 control codes

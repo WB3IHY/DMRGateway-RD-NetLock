@@ -141,15 +141,17 @@ a simplex hotspot (Pi 4, Pi-Star OS 2026.11.29.1) with BrandMeister, TGIF and MN
 private calls and parrot, a 7 digit call staying on the locked network, and Install and Change settings from the
 menu.
 
-**Not tried on a Pi:** Reinstall and Restore with this menu, entering the rules yourself, 7 digit mode,
+**Not tried on a Pi:** Restore with this menu, entering the rules yourself, 7 digit mode,
 cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice announcements, remote commands,
 trunking.
 
 ## Changes
 
 ### 2026-12-02
-* TGIF Nextion screen support (`nextion-screen/`, menu item 6). Tried on one Pi 4: main screen on DMR calls,
-  reboot, list download. **Not tried:** Remove, recovery after a real Pi-Star update, the menu item itself.
+* TGIF Nextion screen support (`nextion-screen/`, menu item 6). Tried on one Pi 4: install and remove from the
+  menu, main screen on DMR calls, reboot, list download, and a real Pi-Star update (2026.12.01.1 to .2), after
+  which it came back by itself and gateway Reinstall reused the earlier build. **Not yet seen:** the nightly
+  list download.
 * New MQTT topics `dmr-gateway/network` (retained, the active network) and `dmr-gateway/keyup` (every key-up);
   see "What it publishes". Asked for by VE3RD for the Nextion screen. Tested with `tests/mqtt_publish_test.py`.
 

@@ -90,6 +90,22 @@ does not stay running, the previous one is put back, and its messages are saved 
 * For each network you number: its rewrite rules (8 and 7 digit modes), and `PassAllPC=2` so private replies
   reach the radio as private calls. The main network also gets `PassAllTG=2`.
 
+## What it publishes (MQTT)
+
+On Pi-Star Beta the gateway has no log file: other programs, such as a screen, read MQTT from the Pi's own broker.
+Besides the usual `dmr-gateway/log` text (including `Network lock: now on <name>`), the lock adds two topics.
+
+* `dmr-gateway/network` (**retained**, so a program that starts later is handed the answer at once): the active
+  network, sent at startup, when the lock changes and when it is released.
+  * `{"network":{"locked":true,"id":2,"name":"TGIF_Network"}}`
+  * `{"network":{"locked":true,"name":"XLX"}}` (XLX has no number)
+  * `{"network":{"locked":true}}`: the lock is on but no network has been chosen yet
+  * `{"network":{"locked":false}}`: the lock is off
+* `dmr-gateway/keyup` (not retained): one message for every key-up from the radio, even when the lock does not
+  change. Data calls such as position reports do not send one.
+  * `{"keyup":{"id":4,"name":"TGIF_Network","slot":2,"src_id":3111644,"dst_id":14031665,"net_dst_id":31665,"group":true}}`
+  * `id` is the `[DMR Network <n>]` number, `dst_id` what the radio dialled, `net_dst_id` what went to the network.
+
 ## Working with the dashboard
 
 * Changing a network's name or server can change the name: run Change settings again.
@@ -110,6 +126,10 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-02
+* New MQTT topics `dmr-gateway/network` (retained, the active network) and `dmr-gateway/keyup` (every key-up);
+  see "What it publishes". Asked for by VE3RD for the Nextion screen. Tested with `tests/mqtt_publish_test.py`.
 
 ### 2026-11-30
 * Raw mode with `9001`-`9006` and `9000`; the codes are no longer sent to networks.

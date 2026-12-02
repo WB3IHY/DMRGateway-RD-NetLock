@@ -38,6 +38,7 @@
 #include "GitVersion.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <vector>
 
@@ -200,6 +201,7 @@ m_trunkingEnabled(false),
 m_lockEnabled(false),
 m_rawMode(false),
 m_lockedNet(-1),
+m_lastKeyup(),
 m_remoteControl(nullptr)
 {
 	CUDPSocket::startup();
@@ -556,8 +558,10 @@ int CDMRGateway::run()
 				m_xlxRewrite->process(data, false);
 				if (m_networkXlxEnabled) {
 					m_xlxNetwork->write(data);
-					if (isVoice(data))
+					if (isVoice(data)) {
 						selectNetwork(LOCK_XLX);
+						publishKeyup(LOCK_XLX, data, dstId);
+					}
 				}
 				m_extStatus[slotNo].m_status = DMRGW_STATUS::XLXREFLECTOR;
 				timer[slotNo]->setTimeout(rfTimeout);
@@ -566,8 +570,10 @@ int CDMRGateway::run()
 				dstId += 4000U;
 				dstId -= m_xlxBase;
 
-				if (m_networkXlxEnabled && isVoice(data))
+				if (m_networkXlxEnabled && isVoice(data)) {
 					selectNetwork(LOCK_XLX);
+					publishKeyup(LOCK_XLX, data, dstId);
+				}
 
 				if (dstId != m_xlxReflector) {
 					if (dstId == 4000U) {
@@ -621,8 +627,10 @@ int CDMRGateway::run()
 				if (std::string(dstIdBuf) != m_xlxNumber)
 					linkXLX(dstIdBuf);
 
-				if (m_networkXlxEnabled && isVoice(data))
+				if (m_networkXlxEnabled && isVoice(data)) {
 					selectNetwork(LOCK_XLX);
+					publishKeyup(LOCK_XLX, data, dstId);
+				}
 			} else {
 				unsigned int slotNo = data.getSlotNo();
 				unsigned int srcId  = data.getSrcId();
@@ -698,8 +706,10 @@ int CDMRGateway::run()
 						if (result == PROCESS_RESULT::MATCHED) {
 							slotNo = data.getSlotNo();
 							bool voice = isVoice(data);
-							if (m_lockEnabled && voice)
+							if (m_lockEnabled && voice) {
 								selectNetwork((int)i);
+								publishKeyup((int)i, data, dstId);
+							}
 							if (m_lockEnabled && !voice) {
 								rewrite(m_dmrSrcRewrites[i], data, trace);
 								m_dmrNetworks[i]->write(data);
@@ -727,6 +737,8 @@ int CDMRGateway::run()
 
 					if (m_networkEnabled[i] && (m_dmrNetworks[i] != nullptr)) {
 						bool voice = isVoice(data);
+						if (voice)
+							publishKeyup(i, data, dstId);
 						if (!voice) {
 							rewrite(m_dmrSrcRewrites[i], data, trace);
 							m_dmrNetworks[i]->write(data);
@@ -761,8 +773,10 @@ int CDMRGateway::run()
 						if (result == PROCESS_RESULT::MATCHED) {
 							slotNo = data.getSlotNo();
 							bool voice = isVoice(data);
-							if (m_lockEnabled && voice)
+							if (m_lockEnabled && voice) {
 								selectNetwork((int)i);
+								publishKeyup((int)i, data, dstId);
+							}
 							if (m_lockEnabled && !voice) {
 								rewrite(m_dmrSrcRewrites[i], data, trace);
 								m_dmrNetworks[i]->write(data);
@@ -1559,19 +1573,23 @@ void CDMRGateway::startLock(const std::string& startNet)
 	if (m_rawMode)
 		LogMessage("Raw mode is on: 9001-9006 lock a network, 9000 releases it");
 
-	if (startNet.empty() || startNet == "0")
+	if (startNet.empty() || startNet == "0") {
+		publishNetwork();
 		return;
+	}
 
 	m_lockEnabled = true;
 
 	int found = findNetwork(startNet);
 	if (found == LOCK_NONE) {
 		LogWarning("Network lock is on, but StartNet=%s is not an enabled network: nothing is heard until you key one", startNet.c_str());
+		publishNetwork();
 		return;
 	}
 
 	m_lockedNet = found;
 	LogMessage("Network lock is on, starting on [DMR Network %u] %s", m_conf.getDMRNetworkNumber(found), m_dmrName[found].c_str());
+	publishNetwork();
 }
 
 // Raw mode only: 0 releases the lock, 1-6 lock the network named by Select1-6
@@ -1583,6 +1601,7 @@ void CDMRGateway::controlCode(unsigned int code)
 			m_lockedNet   = LOCK_NONE;
 			releaseSlots();
 			LogMessage("Network lock: released, all networks are heard");
+			publishNetwork();
 		}
 		return;
 	}
@@ -1629,6 +1648,75 @@ void CDMRGateway::selectNetwork(int net)
 		LogMessage("Network lock: now on XLX");
 	else
 		LogMessage("Network lock: now on %s", m_dmrName[net].c_str());
+
+	publishNetwork();
+}
+
+static std::string jsonEscape(const std::string& in)
+{
+	std::string out;
+	for (char c : in) {
+		if (c == '"' || c == '\\')
+			out += '\\';
+		if ((unsigned char)c >= 0x20U)
+			out += c;
+	}
+	return out;
+}
+
+// The network that is active now, as a retained message: a program that
+// starts later is handed it at once. {"network":{"locked":false}} when the
+// lock is off, no id or name when it is on but nothing has been chosen yet,
+// and no id for XLX.
+void CDMRGateway::publishNetwork()
+{
+	if (m_mqtt == nullptr)
+		return;
+
+	std::string json;
+	if (!m_lockEnabled) {
+		json = "{\"network\":{\"locked\":false}}";
+	} else if (m_lockedNet == LOCK_XLX) {
+		json = "{\"network\":{\"locked\":true,\"name\":\"XLX\"}}";
+	} else if (m_lockedNet >= 0) {
+		json = "{\"network\":{\"locked\":true,\"id\":" + std::to_string(m_conf.getDMRNetworkNumber((unsigned int)m_lockedNet)) +
+			",\"name\":\"" + jsonEscape(m_dmrName[m_lockedNet]) + "\"}}";
+	} else {
+		json = "{\"network\":{\"locked\":true}}";
+	}
+
+	m_mqtt->publish("dmr-gateway/network", json, true);
+}
+
+// One message for every key-up from the radio, not only when the lock
+// changes. The radio sends the header more than once in a row (about 60 ms
+// apart), so a repeat within 400 ms on the same slot is ignored.
+void CDMRGateway::publishKeyup(int net, const CDMRData& data, unsigned int dialedDst)
+{
+	if (m_mqtt == nullptr || data.getDataType() != DT_VOICE_LC_HEADER)
+		return;
+
+	unsigned int slotNo = data.getSlotNo();
+	if (slotNo > 2U)
+		return;
+
+	auto now = std::chrono::steady_clock::now();
+	if (now - m_lastKeyup[slotNo] < std::chrono::milliseconds(400))
+		return;
+	m_lastKeyup[slotNo] = now;
+
+	std::string json = "{\"keyup\":{";
+	if (net == LOCK_XLX)
+		json += "\"name\":\"XLX\"";
+	else
+		json += "\"id\":" + std::to_string(m_conf.getDMRNetworkNumber((unsigned int)net)) + ",\"name\":\"" + jsonEscape(m_dmrName[net]) + "\"";
+	json += ",\"slot\":" + std::to_string(slotNo) +
+		",\"src_id\":" + std::to_string(data.getSrcId()) +
+		",\"dst_id\":" + std::to_string(dialedDst) +
+		",\"net_dst_id\":" + std::to_string(data.getDstId()) +
+		",\"group\":" + (data.getFLCO() == FLCO::GROUP ? "true" : "false") + "}}";
+
+	m_mqtt->publish("dmr-gateway/keyup", json);
 }
 
 bool CDMRGateway::isSelected(int net) const

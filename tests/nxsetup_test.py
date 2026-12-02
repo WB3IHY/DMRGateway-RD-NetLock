@@ -85,5 +85,19 @@ check('menu: install then status', rc == 0 and 'nxscreen install' in did and 'nx
 rc, err, did = run(setup(), 'main menu', '6\n2\n')
 check('menu: input ends, menu leaves', rc == 0, (rc, err))
 
+d = setup()
+os.makedirs(d + '/gw/sub')
+for name in ('a.cpp', 'Makefile', 'sub/b.h'):
+    open(d + '/gw/' + name, 'w').write(name)
+_, first, _ = run(d, 'source_id "$T/gw" >&2')
+os.makedirs(d + '/gw/nextion-screen')
+open(d + '/gw/nextion-screen/nxlistener.cpp', 'w').write('x')
+open(d + '/gw/nextion-screen/Makefile', 'w').write('x')
+_, second, _ = run(d, 'source_id "$T/gw" >&2')
+check('screen code does not count as a gateway change', len(first) > 40 and first == second, (first, second))
+open(d + '/gw/sub/b.h', 'w').write('changed')
+_, third, _ = run(d, 'source_id "$T/gw" >&2')
+check('gateway code still counts', third != first, (first, third))
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

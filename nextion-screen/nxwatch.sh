@@ -3,6 +3,8 @@
 # 1. Pi-Star writes MMDVM-Display's DMRIdFile back to its own list at every boot. When it does, point it at the
 #    RadioID list again (the screen needs city, state and country) and restart only the display program.
 # 2. Run the screen listener, as an unprivileged user.
+# 3. Fetch the user list once a day, at a time between 04:00 and 04:59 picked at start (after Pi-Star's own
+#    server has rebuilt it, and spread so hotspots do not all ask at once).
 # GPL v2 or later.
 
 DIR=${NX_DIR:-/home/nextion-screen}
@@ -13,8 +15,14 @@ USER_=${NX_USER-nobody}
 EVERY=${NX_EVERY:-10}
 MAXLOG=${NX_MAXLOG:-1048576}
 LIST=$DIR/user.csv
+STAMP=$DIR/list.checked
+FETCH=${NX_FETCH:-$DIR/nxlist.sh}
+RETRY=${NX_RETRY:-3600}
+AT=$((400 + $(od -An -N2 -tu2 /dev/urandom) % 60))     # hour and minute, as in 0417
 child=
 noted=
+fetching=
+tried=0
 
 say() { echo "$(date +%H:%M:%S) watch: $*" >>"$LOG"; }
 note() { [ "$noted" = "$1" ] || say "$1"; noted=$1; }      # once, until something else happens
@@ -35,6 +43,22 @@ fix_lookup() {
 	fi
 }
 
+list_due() {
+	[ -f "$LIST" ] && [ -f "$STAMP" ] || return 0
+	[ $(($(date +%s) - $(date -r "$STAMP" +%s))) -ge 129600 ] && return 0     # off overnight: 36 hours old
+	[ "$(date -r "$STAMP" +%Y%m%d)" != "$(date +%Y%m%d)" ] && [ "$(date +%H%M)" -ge "$AT" ]
+}
+
+fetch_list() {
+	[ -n "$fetching" ] && kill -0 "$fetching" 2>/dev/null && return
+	list_due || return
+	now=$(date +%s)
+	[ $((now - tried)) -ge "$RETRY" ] || return    # after a failure, not at once again
+	tried=$now
+	sh "$FETCH" "$LIST" >>"$LOG" 2>&1 &
+	fetching=$!
+}
+
 run_listener() {
 	[ -n "$child" ] && kill -0 "$child" 2>/dev/null && return
 	if [ -n "$child" ]; then
@@ -51,6 +75,7 @@ run_listener() {
 
 finish() {
 	[ -n "$child" ] && kill "$child" 2>/dev/null
+	[ -n "$fetching" ] && kill "$fetching" 2>/dev/null
 	say "stopped"
 	exit 0
 }
@@ -60,6 +85,7 @@ say "started"
 old=$(pidof nxlistener) && kill $old && say "stopped a listener that was already running" && sleep 1
 
 while :; do
+	fetch_list
 	fix_lookup
 	run_listener
 	# /var/log is held in memory: keep the log small

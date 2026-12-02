@@ -39,12 +39,15 @@ def main(shell):
     # "pidof MMDVM-Display" answers with a process we can watch; nothing else is reported running
     write(t + '/bin/pidof', '#!/bin/sh\n[ "$1" = MMDVM-Display ] && cat %s/display.pid\n' % t, 0o755)
 
+    # the stand-in for the list download only notes that it was asked
+    write(t + '/fetch', 'echo "$1" >>%s/fetched\n' % t)
+
     def display():
         p = subprocess.Popen(['sleep', '60'])
         write(t + '/display.pid', str(p.pid))
         return p
 
-    env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1',
+    env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1', NX_FETCH=t + '/fetch',
                PATH=t + '/bin:' + os.environ['PATH'])
     other = '[A]\nDMRIdFile=/somewhere/else\nKeep=1\n'
     write(ini, '[A]\n# DMRIdFile=DMRIds.dat\nDMRIdFile=%s\nKeep=1\n' % stock)
@@ -56,6 +59,7 @@ def main(shell):
         check('no user list: display left running', shown.poll(), None)
         check('no user list: said once', read(log).count('no usable user list'), 1)
         check('listener started once', len(read(t + '/started').split()), 1)
+        check('no list: asked for once, not again at once', read(t + '/fetched').split(), [t + '/user.csv'])
         write(t + '/user.csv', 'RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n')
         time.sleep(2.5)
         check('setting changed, nothing else', read(ini), '[A]\n# DMRIdFile=DMRIds.dat\n%s\nKeep=1\n' % ours)
@@ -72,6 +76,19 @@ def main(shell):
         time.sleep(2.5)
         check("someone else's value: left alone", read(ini), other)
         check("someone else's value: display left running", shown.poll(), None)
+        watch.terminate()
+        watch.wait(3)
+        os.remove(t + '/fetched')
+        write(t + '/list.checked', '')
+        env['NX_RETRY'] = '0'
+        os.remove(t + '/started')
+        watch = subprocess.Popen([shell, HERE + '/../nxwatch.sh'], env=env)
+        time.sleep(2.5)
+        check('list checked just now: no download', read(t + '/fetched'), '')
+        old = time.time() - 40 * 3600
+        os.utime(t + '/list.checked', (old, old))
+        time.sleep(2.5)
+        check('list 40 hours old: downloaded', t + '/user.csv' in read(t + '/fetched'), True)
         first = int(read(t + '/started').split()[0])
         os.kill(first, signal.SIGKILL)
         time.sleep(2.5)

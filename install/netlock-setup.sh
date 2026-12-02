@@ -623,7 +623,7 @@ fetch_source() {
 
 # A checksum of what goes into the program: README or script changes don't count.
 source_id() {
-	( cd "$1" && find . -type f \( -name '*.cpp' -o -name '*.h' -o -name 'Makefile*' \) |
+	( cd "$1" && find . -path ./nextion-screen -prune -o -type f \( -name '*.cpp' -o -name '*.h' -o -name 'Makefile*' \) -print |
 		sort | xargs sha256sum ) | sha256sum | cut -d' ' -f1
 }
 

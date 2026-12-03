@@ -99,5 +99,39 @@ open(d + '/gw/sub/b.h', 'w').write('changed')
 _, third, _ = run(d, 'source_id "$T/gw" >&2')
 check('gateway code still counts', third != first, (first, third))
 
+
+# the SD card copy
+TOOL = '''[ "$1" = --list ] && { cat "$T/disks"; exit 0; }
+read -r a; echo "clone $1 [$a] $(umask)" >>"$T/did"; [ ! -f "$T/nocopy" ]
+'''
+
+
+def clone_setup(disks):
+    d = setup()
+    os.makedirs(d + '/src/sd-clone')
+    for name, text in (('src/sd-clone/pi-clone.sh', TOOL), ('disks', disks)):
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
+    return d
+
+
+TWO = 'sda|31.3 GB   STORAGE DEVICE\nsdb|8.0 GB   Other Reader\n'
+d = clone_setup(TWO)
+rc, err, did = run(d, 'main clone', '2\nerase sdb\n')
+check('clone: both cards offered with their descriptions', 'STORAGE DEVICE' in err and 'Other Reader' in err, err)
+check('clone: the chosen card goes to the tool, its own question still asked',
+      rc == 0 and 'clone sdb [erase sdb] 0022' in did, (rc, err, did))
+d = clone_setup(TWO)
+rc, err, did = run(d, 'main clone', 'B\n')
+check('clone: Back changes nothing', rc != 0 and 'Nothing was changed' in err and 'clone' not in did, err + did)
+d = clone_setup('')
+rc, err, did = run(d, 'main clone')
+check('clone: no card, says so', rc != 0 and 'no card found' in err and did == '', err + did)
+d = clone_setup(TWO)
+open(d + '/nocopy', 'w').close()
+rc, err, did = run(d, 'main menu', '7\n1\nerase sda\n\nQ\n')
+check('clone from the menu: failure reported, back to the menu',
+      rc == 0 and 'was not copied' in err and 'clone sda [erase sda]' in did, (rc, err, did))
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

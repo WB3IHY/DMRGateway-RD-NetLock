@@ -70,6 +70,7 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 | Restore | `sudo sh netlock-setup.sh restore` | put Pi-Star's own gateway back |
 | Help | | how the modes and dialing work |
 | TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove` |
+| Back up SD card | `sudo sh netlock-setup.sh clone` | copy this card to one in a USB reader (below) |
 | | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
 
 You choose the numbering mode, whether the script writes the rewrite rules (the default) or shows you what to
@@ -101,6 +102,26 @@ with or without the gateway above; the screen's top line (network name) needs th
 
 Working so far: the main screen during and after DMR calls. Not yet: the Lastheard and Last 8 Heard pages.
 Other modes are covered by simulated tests only.
+
+## Back up the SD card
+
+Menu item 7 (`sudo sh netlock-setup.sh clone`) copies the running hotspot's SD card to a card in a USB reader,
+using `sd-clone/pi-clone.sh`. It does not need the gateway or the screen support. For Pi-Star OS (the Alpine based
+release) only.
+
+1. Put a spare card in a USB reader and plug it into the hotspot. **Everything on that card is erased.**
+2. Choose item 7, pick the card by its size and name, then type what it asks (for example `erase sda`).
+3. Leave the radio and settings alone until it says `Done.` It takes several minutes.
+4. To use the copy, shut the hotspot down and put the new card in the SD slot. It will not boot from USB.
+
+It refuses the hotspot's own card, disks that are not USB or are mounted, cards that are too small, and a
+Pi-Star update waiting to be confirmed. The boot and system partitions are copied as they are, `/data` (your
+settings and files) is made afresh to fill the new card, and the copy is checked. **The copy holds your passwords
+and settings:** look after it like the original.
+
+Tried once on a Pi 4, to a card slightly smaller than the original (31.3 GB from 31.9 GB), which then booted and
+worked. Much smaller cards such as 16 GB should do but have not been tried, nor have other Pi models.
+Test: `python3 sd-clone/tests/pi_clone_test.py` (made-up disks; needs no root).
 
 ## What it writes
 
@@ -148,6 +169,7 @@ trunking.
 ## Changes
 
 ### 2026-12-02
+* Back up SD card (`sd-clone/`, menu item 7, `clone`): copy the running card to a card in a USB reader.
 * TGIF Nextion screen support (`nextion-screen/`, menu item 6). Tried on one Pi 4: install and remove from the
   menu, main screen on DMR calls, reboot, list download, and a real Pi-Star update (2026.12.01.1 to .2), after
   which it came back by itself and gateway Reinstall reused the earlier build. **Not yet seen:** the nightly

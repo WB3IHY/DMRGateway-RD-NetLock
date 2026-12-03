@@ -35,7 +35,7 @@ def main(shell):
     os.mkdir(t + '/bin')
     stock, ini, log = t + '/DMRIds.dat', t + '/display.ini', t + '/log'
     ours = 'DMRIdFile=%s/user.csv' % t
-    write(t + '/nxlistener', '#!/bin/sh\necho $$ >>%s/started\nexec sleep 60\n' % t, 0o755)
+    write(t + '/nxlistener', '#!/bin/sh\necho $$ >>%s/started\necho "$*" >>%s/args\nexec sleep 60\n' % (t, t), 0o755)
     # "pidof MMDVM-Display" answers with a process we can watch; nothing else is reported running
     write(t + '/bin/pidof', '#!/bin/sh\n[ "$1" = MMDVM-Display ] && cat %s/display.pid\n' % t, 0o755)
 
@@ -89,11 +89,30 @@ def main(shell):
         os.utime(t + '/list.checked', (old, old))
         time.sleep(2.5)
         check('list 40 hours old: downloaded', t + '/user.csv' in read(t + '/fetched'), True)
-        first = int(read(t + '/started').split()[0])
+        check('no [Nextion] port in the ini: listener started without one', read(t + '/args').split('\n')[-2], '')
+        # /dev/null and /dev/zero stand for the screen's serial port: character devices
+        sections = '[Log]\nMQTTLevel=2\n[TFT Surenoo]\nPort=/dev/full\n[Nextion]\n# Port=modem\nPort=%s\nSpeed=115200\n[OLED]\nPort=/dev/full\n'
+        write(ini, sections % '/dev/null')
+        time.sleep(2.5)
+        check("screen's port appears: started again with it", read(t + '/args').split('\n')[-2], '-s /dev/null')
+        n = len(read(t + '/started').split())
+        time.sleep(2.5)
+        check('same port: left running', len(read(t + '/started').split()), n)
+        write(ini, sections % 'modem')
+        time.sleep(2.5)
+        check('screen on the modem: no port', read(t + '/args').split('\n')[-2], '')
+        write(ini, sections.replace('MQTTLevel=2', 'MQTTLevel=0') % '/dev/zero')
+        time.sleep(2.5)
+        check('display logging off: said once', read(log).count('a stuck screen will not be freed') >= 1 and read(log).count('MQTTLevel=0'), 1)
+        os.remove(t + '/started')
+        write(t + '/nxlistener', read(t + '/nxlistener'), 0o755)
+        write(ini, sections % '/dev/null')
+        time.sleep(2.5)
+        first = int(read(t + '/started').split()[-1])
         os.kill(first, signal.SIGKILL)
         time.sleep(2.5)
         pids = read(t + '/started').split()
-        check('dead listener started again', len(pids), 2)
+        check('dead listener started again', len(pids) >= 2 and pids[-1] != str(first), True)
         watch.terminate()
         check('watcher stops promptly', watch.wait(3), 0)
         time.sleep(0.5)

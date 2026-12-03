@@ -98,6 +98,10 @@ with or without the gateway above; the screen's top line (network name) needs th
   setting again and restarts only the display program.
 * After a Pi-Star update it comes back within 15 minutes. To do that the installer keeps a copy of
   `/etc/periodic` under `/data/etc`; while it is there, scheduled tasks added by a later update would not run.
+* A call arriving just as the idle page loads can leave the screen stuck on the caller page. The listener notices
+  after about 1.5 s and has the screen resume, writing to the screen's serial port. This needs the screen on a
+  serial port of its own (not through the modem) and the display program's `[Log] MQTTLevel` at 1 or 2; the log,
+  `/var/log/nextion-screen.log`, says if either is missing.
 * Remove puts the display setting back and deletes what was added.
 
 Working so far: the main screen during and after DMR calls. Not yet: the Lastheard and Last 8 Heard pages.
@@ -167,6 +171,12 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-03
+* TGIF Nextion screen: a screen stuck on the caller page is now freed by itself. Cause: a page change from the
+  display program reaching the screen while its idle page is still loading. Tried on one Pi 4, hang time 3 s: four
+  lockups during back-to-back calls were each cleared in about 1.5 s. The case where the hotspot is already idle
+  again is covered by simulated tests and was tried by hand, not yet by the listener on a Pi.
 
 ### 2026-12-02
 * Back up SD card (`sd-clone/`, menu item 7, `clone`): copy the running card to a card in a USB reader.

@@ -2,7 +2,8 @@
 # Keeps the TGIF Nextion screen support in place on Pi-Star OS (Beta). Run as root by the nextion-screen service.
 # 1. Pi-Star writes MMDVM-Display's DMRIdFile back to its own list at every boot. When it does, point it at the
 #    RadioID list again (the screen needs city, state and country) and restart only the display program.
-# 2. Run the screen listener, as an unprivileged user.
+# 2. Run the screen listener. It opens the screen's serial port (to free a screen stuck on "hold") and then runs as an
+#    unprivileged user.
 # 3. Fetch the user list once a day, at a time between 04:00 and 04:59 picked at start (after Pi-Star's own
 #    server has rebuilt it, and spread so hotspots do not all ask at once).
 # GPL v2 or later.
@@ -21,6 +22,8 @@ FETCH=${NX_FETCH:-$DIR/nxlist.sh}
 RETRY=${NX_RETRY:-3600}
 AT=$((400 + $(od -An -N2 -tu2 /dev/urandom) % 60))     # hour and minute, as in 0417
 child=
+opened=
+quiet=
 noted=
 fetching=
 tried=0
@@ -60,17 +63,36 @@ fetch_list() {
 	fetching=$!
 }
 
+# The screen's serial port from the [Nextion] section, if it is one this can write to
+screen_port() {
+	p=$(sed -n '/^\[Nextion\]/,/^\[[^N]/s/^Port=\([^[:space:]]*\).*/\1/p' "$INI" 2>/dev/null | head -n 1)
+	[ -c "$p" ] && echo "$p"
+}
+
+check_logging() {
+	level=$(sed -n '/^\[Log\]/,/^\[[^L]/s/^MQTTLevel=\([0-9]*\).*/\1/p' "$INI" 2>/dev/null | head -n 1)
+	case $level in
+	0 | [3-9]) [ -n "$quiet" ] || { say "MQTTLevel=$level in $INI hides the screen's hold: a stuck screen will not be freed"; quiet=1; } ;;
+	esac
+}
+
 run_listener() {
+	port=$(screen_port)
+	# started without the port, and it is there now: start again, to open it
+	if [ -n "$child" ] && [ "$port" != "$opened" ] && kill -0 "$child" 2>/dev/null; then
+		say "screen port is now '${port:-none}', starting the listener again"
+		kill "$child"
+		wait "$child"
+		child=
+	fi
 	[ -n "$child" ] && kill -0 "$child" 2>/dev/null && return
 	if [ -n "$child" ]; then
 		wait "$child"
 		say "listener ended (status $?), starting it again"
 	fi
-	if [ -n "$USER_" ]; then
-		su "$USER_" -s /bin/sh -c "exec '$DIR/nxlistener'" >>"$LOG" 2>&1 &
-	else
-		"$DIR/nxlistener" >>"$LOG" 2>&1 &
-	fi
+	opened=$port
+	[ -n "$port" ] || say "no serial port for the screen in $INI: a stuck screen will not be freed"
+	"$DIR/nxlistener" ${port:+-s "$port"} ${USER_:+-u "$USER_"} >>"$LOG" 2>&1 &
 	child=$!
 }
 
@@ -88,6 +110,7 @@ old=$(pidof nxlistener) && kill $old && say "stopped a listener that was already
 while :; do
 	fetch_list
 	fix_lookup
+	check_logging
 	run_listener
 	# /var/log is held in memory: keep the log small
 	[ "$(wc -c <"$LOG")" -gt "$MAXLOG" ] && { : >"$LOG"; say "log emptied"; }

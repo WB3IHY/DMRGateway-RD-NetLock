@@ -77,6 +77,93 @@ def request(number, command, prefix=b'\xf1'):
     return prefix + bytes([number]) + ('sudo /usr/local/etc/Nextion_Support/' + command).encode()
 
 
+RESUME, PAGE, REFILL = (c.encode() + b'\xff\xff\xff' for c in
+                        ('printh 2A FC 00 FF FF FF', 'page MMDVM', 'printh 2A FE FE FF FF FF'))
+
+
+def stuck_screen(binary, tmp):
+    """The recovery of a screen left on hold, with the times recorded on 2026-12-03. A file stands for the serial port."""
+    port = tmp + '/port'
+    open(port, 'wb').close()
+    out = open(tmp + '/rec.log', 'w')
+    proc = subprocess.Popen([binary, '-i', '1', '-s', port], stdout=out, stderr=subprocess.STDOUT)
+    host = Client('rechost')
+    time.sleep(1.5)
+
+    def mode(name):
+        host.publish('host/json', '{"MMDVM":{"mode":"%s"}}' % name)
+
+    def hold():                                     # what MMDVM-Display logs for a hold and for a resume alike
+        host.publish('display/log', 'M: 2026-12-03 15:58:51.164 Nextion command 0xFC')
+
+    def asks(script):
+        host.publish('display/nextion-out', request(5, script))
+
+    def written(wait):
+        time.sleep(wait)
+        with open(port, 'rb') as f:
+            data = f.read()
+        open(port, 'wb').close()
+        return data
+
+    def idle_page(call_after=None, resumes=True, script='getlhtime.sh'):
+        mode('DMR'); time.sleep(0.3); mode('idle')
+        if call_after is not None:
+            time.sleep(call_after); mode('DMR'); time.sleep(1.1 - call_after)
+        else:
+            time.sleep(1.1)
+        hold(); asks(script)
+        if resumes:
+            time.sleep(0.5); hold()
+
+    try:
+        idle_page()
+        check('normal idle page: nothing written to the screen', written(2.5), b'')
+        time.sleep(1.5); hold(); asks('gettemp.sh')
+        check('a stray resume later on: nothing', written(2.5), b'')
+        idle_page(resumes=False, script='getallmodes.sh')
+        check("another page's hold (no getlhtime): nothing", written(2.5), b'')
+        mode('DMR'); mode('idle'); time.sleep(4); hold(); asks('getlhtime.sh')
+        check('a hold long after the idle page appeared: nothing', written(2.5), b'')
+
+        idle_page(call_after=0.54, resumes=False)
+        check('not before 1.5 s', written(0.8), b'')
+        check('stuck during a call: asked to resume', written(1.2), RESUME)
+        hold()
+        check('call still on: nothing more, MMDVM-Display draws it', written(5), b'')
+
+        idle_page(call_after=0.54, resumes=False)
+        written(2.0); mode('idle'); time.sleep(0.2)
+        # the idle that followed the call arms again; no hold comes from a screen that is stuck
+        hold()
+        check('idle by the time it resumes: idle page', written(1.5), PAGE)
+        time.sleep(0.5); hold(); asks('getlhtime.sh'); time.sleep(0.5); hold()
+        check('then, its own hold over, the fields', written(3), REFILL)
+        check('and nothing after that', written(2.5), b'')
+
+        idle_page(call_after=0.54, resumes=False)
+        written(2.0); mode('idle'); hold(); written(1.5)
+        time.sleep(0.3); mode('DMR')
+        check('a call before the refill: no refill', written(3.5), b'')
+
+        idle_page(call_after=0.54, resumes=False)
+        written(2.0); mode('idle'); hold(); written(1.5)
+        time.sleep(0.4); mode('DMR'); time.sleep(0.7); hold(); asks('getlhtime.sh')
+        check("caught again while the recovery's page loads", written(2.2), RESUME)
+        hold(); written(1)
+
+        idle_page(call_after=0.54, resumes=False)
+        check('no answer: asked once', written(5), RESUME)
+        idle_page()
+        check('and a later normal page is read as normal', written(2.5), b'')
+    finally:
+        proc.terminate()
+        proc.wait(10)
+        out.close()
+        print('--- recovery output ---')
+        print(open(tmp + '/rec.log').read()[-2500:])
+
+
 def main(binary):
     tmp = tempfile.mkdtemp()
     with open(tmp + '/mosquitto.conf', 'w') as f:
@@ -248,6 +335,9 @@ def main(binary):
         for p in (waiter, late):
             p.terminate()
             p.wait(10)
+        proc.terminate()
+        proc.wait(10)
+        stuck_screen(binary, tmp)
     finally:
         proc.terminate()
         try:

@@ -9,7 +9,14 @@
  * It also sends the heartbeat the screen waits for (MMDVM.status.val=24 and click S0,1);
  * without it the screen sends restartMMDVM.sh every 10 seconds. It pauses while the host is in any mode with its own page.
  *
+ * It also frees a stuck screen. While the idle page loads, the screen asks MMDVM-Display to hold its updates and
+ * resumes them about 0.5 s later. If a new call changes the page in between, the screen never resumes and MMDVM-Display
+ * drops everything from then on. When that is seen (MMDVM-Display logs the hold on display/log), this program writes to the
+ * screen's serial port an instruction that makes the screen send the resume itself. Nothing sent over MQTT can do it:
+ * MMDVM-Display drops that too while held.
+ *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-w getlhtime delay ms]
+ *                   [-s screen serial port] [-u user to run as once the port is open]
  *
  * GPL v2 or later, like the gateway.
  */
@@ -26,7 +33,10 @@
 #include <cstdarg>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
+#include <grp.h>
 #include <mutex>
+#include <pwd.h>
 #include <signal.h>
 #include <string>
 #include <sys/socket.h>
@@ -64,6 +74,26 @@ static std::mutex         g_laterLock;
 static std::vector<Later> g_later;
 static int                g_holdMs = 1000;
 
+// Watching for a screen stuck on "hold" (see the top of this file). All of it under g_recLock.
+typedef std::chrono::steady_clock Clock;
+static const std::chrono::milliseconds HOLD_WITHIN(3000);     // the idle page holds about 1.1 s after it appears
+static const std::chrono::milliseconds ASK_WITHIN(1000);      // and asks for getlhtime straight after
+static const std::chrono::milliseconds STUCK_AFTER(1500);     // it resumes 0.5 s after the hold
+static const std::chrono::milliseconds ANSWER_WITHIN(2000);
+static const std::chrono::milliseconds PAGE_AFTER(1000);
+static const std::chrono::milliseconds REFILL_AFTER(3000);    // the page's own hold and resume are over by then
+
+enum class Step { NONE, ANSWER, PAGE, REFILL };               // the next thing a recovery waits for
+
+static std::mutex        g_recLock;
+static int               g_port = -1;                         // the screen's serial port, -1: no recovery
+static Clock::time_point g_armed;                             // a hold before this belongs to a page that has just loaded
+static Clock::time_point g_held;                              // when that hold came
+static bool              g_holding = false, g_asked = false;
+static Step              g_step = Step::NONE;
+static Clock::time_point g_stepDue;
+static unsigned int      g_modeCount = 0, g_stepMode = 0;     // changes between idle and not, to notice a new call
+
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char* fmt, ...)
 {
@@ -83,6 +113,91 @@ static void say(const char* fmt, ...)
 static void toScreen(const std::string& text)
 {
 	::mosquitto_publish(g_mosq, nullptr, TOPIC_IN, (int)text.size(), text.c_str(), 0, false);
+}
+
+// One write per instruction: the kernel does not mix it into one of MMDVM-Display's
+static void toPort(const char* instruction)
+{
+	std::string bytes = std::string(instruction) + "\xFF\xFF\xFF";
+	if (::write(g_port, bytes.data(), bytes.size()) == (ssize_t)bytes.size())
+		return;
+	say("cannot write to the screen's port (%s): stopping, to open it again", ::strerror(errno));
+	::exit(4);
+}
+
+// MMDVM-Display's log says that the screen sent a hold or a resume, not which: they come in pairs
+static void screenHoldSeen()
+{
+	std::lock_guard<std::mutex> lock(g_recLock);
+	auto now = Clock::now();
+	if (g_step == Step::ANSWER) {                             // the resume we asked for
+		say("screen resumed");
+		g_step = Step::PAGE;
+		g_stepDue = now + PAGE_AFTER;
+		g_stepMode = g_modeCount;
+	} else if (g_holding) {                                   // the page's own resume: all is well
+		g_holding = false;
+	} else if (now < g_armed) {
+		g_holding = true;
+		g_asked = false;
+		g_held = now;
+		g_armed = Clock::time_point();                        // one hold per page load
+	}
+}
+
+// Only the idle page asks for this right after its hold. Other pages of the screen hold for as long as they are up.
+static void screenAskedLastHeardTime()
+{
+	std::lock_guard<std::mutex> lock(g_recLock);
+	if (g_holding && Clock::now() - g_held < ASK_WITHIN)
+		g_asked = true;
+}
+
+static void modeChanged(bool away)
+{
+	std::lock_guard<std::mutex> lock(g_recLock);
+	g_modeCount++;
+	if (!away)
+		g_armed = Clock::now() + HOLD_WITHIN;
+}
+
+static void recover()
+{
+	std::lock_guard<std::mutex> lock(g_recLock);
+	if (g_port < 0)
+		return;
+	auto now = Clock::now();
+	if (g_holding && now - g_held >= STUCK_AFTER) {
+		g_holding = false;
+		if (g_asked) {
+			say("screen stuck on hold: asking it to resume");
+			toPort("printh 2A FC 00 FF FF FF");
+			g_step = Step::ANSWER;
+			g_stepDue = now + ANSWER_WITHIN;
+		}
+	}
+	if (g_step == Step::NONE || now < g_stepDue)
+		return;
+	bool quiet = !g_callPage && g_modeCount == g_stepMode;    // idle, and no call since the last step
+	if (g_step == Step::ANSWER) {
+		say("screen did not answer");
+		g_step = Step::NONE;
+	} else if (!quiet) {
+		say("a call came: MMDVM-Display draws its page");
+		g_step = Step::NONE;
+	} else if (g_step == Step::PAGE) {
+		// Resumed with the host idle, MMDVM-Display believes the idle page is already up. Straight to the port: sent through
+		// MMDVM-Display, "page" would make it forget the page's fields.
+		say("showing the idle page");
+		toPort("page MMDVM");
+		g_armed = now + HOLD_WITHIN;                          // this load can be caught by a call as well
+		g_step = Step::REFILL;
+		g_stepDue = now + REFILL_AFTER;
+	} else if (!g_holding) {
+		toPort("printh 2A FE FE FF FF FF");                   // the screen asks MMDVM-Display for the page's fields
+		say("asked for the idle page's fields");
+		g_step = Step::NONE;
+	}
 }
 
 // "TGIF_Network" -> "TGIF": what the Pi-Star 4 script showed (name up to the first "_", capitals)
@@ -243,6 +358,8 @@ static void onRequest(const unsigned char* data, int len)
 
 	char field[24];
 	::snprintf(field, sizeof(field), "result%02u.txt", number);
+	if (script == "getlhtime")
+		screenAskedLastHeardTime();
 	say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, value.c_str());
 	std::string reply = std::string(field) + "=\"" + value + "\"";
 	if (script == "getlhtime" && g_holdMs > 0) {
@@ -326,8 +443,10 @@ static void onHost(const std::string& payload)
 		// these three leave the main page up; every other mode (D-Star, DMR, YSF, P25, NXDN, FM, POCSAG, and any
 		// added later) shows a page of its own
 		bool away = now != "idle" && now != "lockout" && now != "error";
-		if (away != g_callPage.exchange(away))
+		if (away != g_callPage.exchange(away)) {
 			say("heartbeat %s (mode %s)", away ? "paused" : "resumed", now.c_str());
+			modeChanged(away);
+		}
 		return;
 	}
 	for (const char* mode : {"DMR", "YSF", "P25", "NXDN"}) {
@@ -378,6 +497,11 @@ static void onMessage(mosquitto*, void*, const mosquitto_message* m)
 		return;
 	}
 	std::string payload((const char*)m->payload, (size_t)m->payloadlen);
+	if (topic == "display/log") {
+		if (payload.find("Nextion command 0xFC") != std::string::npos)
+			screenHoldSeen();
+		return;
+	}
 	try {
 		if (topic == "dmr-gateway/network" || topic == "dmr-gateway/keyup") {
 			json j = json::parse(payload, nullptr, false);
@@ -409,6 +533,7 @@ static void onConnect(mosquitto* mosq, void*, int rc)
 	::mosquitto_subscribe(mosq, nullptr, "dmr-gateway/network", 1);
 	::mosquitto_subscribe(mosq, nullptr, "dmr-gateway/keyup", 0);
 	::mosquitto_subscribe(mosq, nullptr, "host/json", 0);
+	::mosquitto_subscribe(mosq, nullptr, "display/log", 0);
 }
 
 static void stop(int) { g_run = false; }
@@ -433,6 +558,7 @@ int main(int argc, char** argv)
 {
 	std::string address = "127.0.0.1";
 	int port = 1883, seconds = 3;
+	std::string screen, user;
 	for (int i = 1; i + 1 < argc; i += 2) {
 		if (!::strcmp(argv[i], "-i"))      seconds = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-a")) address = argv[i + 1];
@@ -440,6 +566,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-t")) g_thermal = argv[i + 1];
 		else if (!::strcmp(argv[i], "-d")) g_idFile = argv[i + 1];
 		else if (!::strcmp(argv[i], "-w")) g_holdMs = ::atoi(argv[i + 1]);
+		else if (!::strcmp(argv[i], "-s")) screen = argv[i + 1];
+		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)
@@ -448,6 +576,20 @@ int main(int argc, char** argv)
 	if (!onlyOne(address, port)) {
 		::fprintf(stderr, "another nxlistener is already running for %s:%d\n", address.c_str(), port);
 		return 3;
+	}
+
+	// The screen's port is root's: open it first, then give up root. MMDVM-Display has set the speed; it is left alone.
+	if (!screen.empty()) {
+		g_port = ::open(screen.c_str(), O_WRONLY | O_APPEND | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+		if (g_port < 0)
+			say("cannot open %s (%s): a stuck screen will not be freed", screen.c_str(), ::strerror(errno));
+	}
+	if (!user.empty()) {
+		struct passwd* who = ::getpwnam(user.c_str());
+		if (who == nullptr || ::setgroups(0, nullptr) != 0 || ::setgid(who->pw_gid) != 0 || ::setuid(who->pw_uid) != 0) {
+			::fprintf(stderr, "cannot run as %s\n", user.c_str());
+			return 1;
+		}
 	}
 
 	::signal(SIGTERM, stop);
@@ -485,6 +627,7 @@ int main(int argc, char** argv)
 		for (int i = 0; i < seconds * 10 && g_run; i++) {
 			::usleep(100000);
 			sendDue();
+			recover();
 		}
 	}
 

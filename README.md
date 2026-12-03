@@ -102,6 +102,9 @@ with or without the gateway above; the screen's top line (network name) needs th
   after about 1.5 s and has the screen resume, writing to the screen's serial port. This needs the screen on a
   serial port of its own (not through the modem) and the display program's `[Log] MQTTLevel` at 1 or 2; the log,
   `/var/log/nextion-screen.log`, says if either is missing.
+* The screen's two "Release TG" buttons work: the listener asks TGIF's web service to move the hotspot to talkgroup
+  4000, the request the old Pi-Star 4 script sent. It needs an enabled DMR network with `Address=tgif.network` in the
+  gateway settings; only that network's ID is read from them. The request, with that ID, goes unencrypted.
 * Remove puts the display setting back and deletes what was added.
 
 Working so far: the main screen during and after DMR calls. Not yet: the Lastheard and Last 8 Heard pages.
@@ -173,6 +176,10 @@ trunking.
 ## Changes
 
 ### 2026-12-03
+* TGIF Nextion screen: the "Release TG" buttons now work. Tried on one Pi 4: both buttons, each seen to take effect
+  on the TGIF self-care page.
+* TGIF Nextion screen: the screen's request to restart MMDVM was being ignored; it now restarts the heartbeat, as
+  intended. Tested in simulation.
 * TGIF Nextion screen: a screen stuck on the caller page is now freed by itself. Cause: a page change from the
   display program reaching the screen while its idle page is still loading. Tried on one Pi 4, hang time 3 s: four
   lockups during back-to-back calls were each cleared in about 1.5 s. The case where the hotspot is already idle

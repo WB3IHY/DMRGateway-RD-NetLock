@@ -15,8 +15,12 @@
  * screen's serial port an instruction that makes the screen send the resume itself. Nothing sent over MQTT can do it:
  * MMDVM-Display drops that too while held.
  *
+ * The screen's "Release TG" buttons: it asks TGIF's web service to move the hotspot to talkgroup 4000, the request the
+ * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
+ *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as once the port is open]
+ *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port]
  *
  * GPL v2 or later, like the gateway.
  */
@@ -36,10 +40,12 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <mutex>
+#include <netdb.h>
 #include <pwd.h>
 #include <signal.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <vector>
 #include <thread>
@@ -59,6 +65,8 @@ static std::vector<std::string> g_heard;     // last 16 callers, newest first: "
 static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
 static mosquitto*  g_mosq = nullptr;
+static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
+static std::string g_tgifServer = "tgif.network:5040";
 static std::atomic<bool> g_run(true);
 // True while the host is in a mode with a page of its own (a call, a POCSAG message). A heartbeat then stops the screen filling
 // its last-heard talkgroup; NextionDriver sends it only on the idle page.
@@ -298,6 +306,100 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 	return true;
 }
 
+// The status line TGIF's web service answers a request with, or why there was none
+static std::string httpGet(const std::string& server, const std::string& path)
+{
+	size_t colon = server.rfind(':');
+	std::string host = server.substr(0, colon);
+	std::string port = colon == std::string::npos ? "80" : server.substr(colon + 1);
+
+	struct addrinfo hints, *found = nullptr;
+	::memset(&hints, 0, sizeof(hints));
+	hints.ai_socktype = SOCK_STREAM;
+	int rc = ::getaddrinfo(host.c_str(), port.c_str(), &hints, &found);
+	if (rc != 0)
+		return std::string("cannot look up ") + host + " (" + ::gai_strerror(rc) + ")";
+
+	std::string result = "cannot connect to " + server;
+	for (struct addrinfo* a = found; a != nullptr; a = a->ai_next) {
+		int fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+		if (fd < 0)
+			continue;
+		struct timeval limit = {5, 0};                 // the send limit covers connect too
+		::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+		::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+		if (::connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
+			::close(fd);
+			continue;
+		}
+		std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + server +
+			"\r\nUser-Agent: nxlistener\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+		std::string answer;
+		if (::send(fd, request.data(), request.size(), MSG_NOSIGNAL) == (ssize_t)request.size()) {
+			char buf[256];
+			ssize_t n;
+			while (answer.find('\n') == std::string::npos && answer.size() < 200U && (n = ::recv(fd, buf, sizeof(buf), 0)) > 0)
+				answer.append(buf, (size_t)n);
+		}
+		::close(fd);
+		result = "no answer from " + server;
+		if (answer.compare(0, 5, "HTTP/") == 0) {
+			std::string line = answer.substr(0, answer.find_first_of("\r\n"));
+			for (char& c : line)
+				if (!::isprint((unsigned char)c))
+					c = '?';
+			result = "TGIF answered " + line.substr(0, 60);
+		}
+		break;
+	}
+	::freeaddrinfo(found);
+	return result;
+}
+
+// "Release TG": args is what followed releasetg.sh, " <timeslot, from 0> 4000" from this screen
+static void releaseTalkgroup(const std::string& args)
+{
+	int slot = -1;
+	if (args.empty() || args == " 1" || args == " 1 4000")
+		slot = 1;                                      // timeslot 2, what the old script used if none was given
+	else if (args == " 0" || args == " 0 4000")
+		slot = 0;
+	if (slot < 0) {
+		say("TG release: arguments not understood, nothing sent");
+		return;
+	}
+	if (g_tgifId.empty()) {
+		say("TG release: no TGIF network in the gateway settings, nothing sent");
+		return;
+	}
+	static Clock::time_point last;                         // only the MQTT thread comes here
+	auto now = Clock::now();
+	if (last != Clock::time_point() && now - last < std::chrono::seconds(3))
+		return;                                        // a double press
+	last = now;
+	say("TG release: asking TGIF to drop the talkgroup on timeslot %d", slot + 1);
+	std::string path = "/api/sessions/update/" + g_tgifId + "/" + std::to_string(slot) + "/4000";
+	std::string server = g_tgifServer;
+	// in its own thread: a slow web service must not hold up the screen
+	std::thread([server, path] { say("TG release: %s", httpGet(server, path).c_str()); }).detach();
+}
+
+// Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
+static bool onButton(const std::string& command)
+{
+	static const std::string release = std::string(SCRIPTS) + "releasetg.sh";
+	if (command.compare(0, release.size(), release) == 0) {
+		releaseTalkgroup(command.substr(release.size()));
+		return true;
+	}
+	// the screen only raises this from the idle page: we missed the return to idle, so beat again
+	if (command == " /home/pi-star/Scripts/restartMMDVM.sh") {
+		g_callPage = false;
+		return true;
+	}
+	return false;
+}
+
 // payload: 0xF1, the reply number, then "sudo /usr/local/etc/Nextion_Support/<script>.sh [arguments]"
 static void sendAnswer(const std::string& field)
 {
@@ -327,8 +429,10 @@ static void sendDue()
 
 static void onRequest(const unsigned char* data, int len)
 {
-	if (len < 3 || data[0] != 0xF1)
-		return;                         // F0 wants no reply; others are not ours
+	if (len < 3 || (data[0] != 0xF1 && data[0] != 0xF0))
+		return;
+	if (onButton(std::string((const char*)data + 1, (size_t)len - 1)) || data[0] != 0xF1)
+		return;                         // nothing else without a reply is ours
 
 	unsigned int number = data[1];
 	std::string command((const char*)data + 2, (size_t)len - 2);
@@ -345,10 +449,6 @@ static void onRequest(const unsigned char* data, int len)
 		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-')
 			return;
 	}
-
-	// the screen only raises this from the idle page: we missed the return to idle, so beat again
-	if (script == "restartMMDVM")
-		g_callPage = false;
 
 	std::string value;
 	if (!answerFor(script, args, value)) {
@@ -568,10 +668,16 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-w")) g_holdMs = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-s")) screen = argv[i + 1];
 		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];
+		else if (!::strcmp(argv[i], "-r")) g_tgifId = argv[i + 1];
+		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)
 		seconds = 1;
+	if (g_tgifId.size() > 10U || g_tgifId.find_first_not_of("0123456789") != std::string::npos) {
+		::fprintf(stderr, "the TGIF ID must be a number\n");
+		return 2;
+	}
 
 	if (!onlyOne(address, port)) {
 		::fprintf(stderr, "another nxlistener is already running for %s:%d\n", address.c_str(), port);

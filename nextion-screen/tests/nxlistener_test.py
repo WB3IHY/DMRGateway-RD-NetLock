@@ -4,7 +4,7 @@
 From src/DMRGateway/nextion-screen, in the build root with no outside network:
     ENTER_OPTS=--unshare-net ../../../build/enter.sh sh -c 'cd /src/DMRGateway/nextion-screen && python3 -u tests/nxlistener_test.py ./nxlistener'
 """
-import re, socket, struct, subprocess, sys, tempfile, time
+import re, socket, struct, subprocess, sys, tempfile, threading, time
 
 
 def text(s):
@@ -164,6 +164,88 @@ def stuck_screen(binary, tmp):
         print(open(tmp + '/rec.log').read()[-2500:])
 
 
+RELEASE = b'sudo /usr/local/etc/Nextion_Support/releasetg.sh'
+
+
+def release_tg(binary, tmp):
+    """The Release TG buttons, against a stand-in for TGIF's web service."""
+    asked = []
+    web = socket.socket()
+    web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    web.bind(('127.0.0.1', 0))
+    web.listen(8)
+    silent = threading.Event()
+
+    def serve():
+        held = []
+        while True:
+            try:
+                c, _ = web.accept()
+            except OSError:
+                return
+            asked.append(c.recv(1000))
+            if silent.is_set():
+                held.append(c)                       # never answers
+                continue
+            c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
+            c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    server = '127.0.0.1:%d' % web.getsockname()[1]
+    pub, screen = Client('screen2'), Client('fakescreen2')
+    screen.subscribe('display/nextion-in')
+    screen.read(0.5)
+    out = open(tmp + '/tg.log', 'w')
+    proc = subprocess.Popen([binary, '-i', '1', '-r', '1234567', '-A', server], stdout=out, stderr=subprocess.STDOUT)
+
+    def press(message, wait=1.0):
+        del asked[:]
+        pub.publish('display/nextion-out', message)
+        time.sleep(wait)
+        return [a.split(b'\r\n')[0] for a in asked]
+
+    def line(slot):
+        return b'GET /api/sessions/update/1234567/%d/4000 HTTP/1.1' % slot
+
+    try:
+        time.sleep(2)
+        check('release: the screen\'s message asks TGIF once', press(b'\xf1' + RELEASE + b' 1 4000'), [line(1)])
+        check('request names the server, no extras', asked[0].split(b'\r\n')[1:4], [b'Host: ' + server.encode(), b'User-Agent: nxlistener', b'Accept: */*'])
+        check('a second press at once: nothing', press(b'\xf1' + RELEASE + b' 1 4000'), [])
+        time.sleep(3)
+        check('sent as F0, timeslot 1', press(b'\xf0' + RELEASE + b' 0 4000'), [line(0)])
+        time.sleep(3)
+        check('no arguments: timeslot 2', press(b'\xf1' + RELEASE), [line(1)])
+        time.sleep(3)
+        for label, args in [('shell characters', b' 1 4000; reboot'), ('timeslot 2 as counted from 0', b' 2 4000'),
+                            ('another talkgroup', b' 1 91'), ('something stuck to the name', b'x 1 4000')]:
+            check('release refused: ' + label, press(b'\xf1' + RELEASE + args, 0.6), [])
+        silent.set()
+        check('a web service that never answers is asked', press(b'\xf1' + RELEASE + b' 1 4000', 0.5), [line(1)])
+        screen.read(0.2)
+        pub.publish('display/nextion-out', request(7, 'gettemp.sh'))
+        check('and the screen is still answered meanwhile', any(p.startswith(b'result07') for t, p in screen.read(1.5)), True)
+        time.sleep(5)
+        silent.clear()
+        proc.terminate()
+        proc.wait(10)
+        proc = subprocess.Popen([binary, '-i', '1'], stdout=out, stderr=subprocess.STDOUT)
+        time.sleep(2)
+        check('no TGIF network: nothing sent', press(b'\xf1' + RELEASE + b' 1 4000'), [])
+        bad = subprocess.run([binary, '-r', '12/34'], capture_output=True, timeout=10)
+        check('an ID that is not a number is refused', bad.returncode, 2)
+    finally:
+        proc.terminate()
+        proc.wait(10)
+        web.close()
+        out.close()
+        said = open(tmp + '/tg.log').read()
+        print('--- release output ---')
+        print(said[-1800:])
+    check('log: the answer, the silence, and no network', ('TGIF answered HTTP/1.1 200 OK' in said, 'no answer from' in said,
+          'no TGIF network' in said, '1234567' in said), (True, True, True, False))
+
+
 def main(binary):
     tmp = tempfile.mkdtemp()
     with open(tmp + '/mosquitto.conf', 'w') as f:
@@ -310,7 +392,7 @@ def main(binary):
             mode(name)
             check('%s shows the main page: heartbeat sent' % name, beats(2.5) >= 1, True)
         mode('YSF')
-        pub.publish('display/nextion-out', request(5, 'restartMMDVM.sh'))
+        pub.publish('display/nextion-out', b'\xf1 /home/pi-star/Scripts/restartMMDVM.sh')    # as the screen sends it
         check('restartMMDVM from the screen brings the heartbeat back', beats(3.0) >= 2, True)
         second = subprocess.run([binary], capture_output=True, timeout=10)
         check('a second copy refuses to start', (second.returncode, b'already running' in second.stderr), (3, True))
@@ -338,6 +420,7 @@ def main(binary):
         proc.terminate()
         proc.wait(10)
         stuck_screen(binary, tmp)
+        release_tg(binary, tmp)
     finally:
         proc.terminate()
         try:

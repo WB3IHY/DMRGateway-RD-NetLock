@@ -48,6 +48,7 @@ def main(shell):
         return p
 
     env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1', NX_FETCH=t + '/fetch',
+               NX_GATEWAY=t + '/gateway.ini',
                PATH=t + '/bin:' + os.environ['PATH'])
     other = '[A]\nDMRIdFile=/somewhere/else\nKeep=1\n'
     write(ini, '[A]\n# DMRIdFile=DMRIds.dat\nDMRIdFile=%s\nKeep=1\n' % stock)
@@ -104,9 +105,27 @@ def main(shell):
         write(ini, sections.replace('MQTTLevel=2', 'MQTTLevel=0') % '/dev/zero')
         time.sleep(2.5)
         check('display logging off: said once', read(log).count('a stuck screen will not be freed') >= 1 and read(log).count('MQTTLevel=0'), 1)
+        # the TGIF network's ID, for "Release TG"; the passwords around it stay where they are
+        net = '[DMR Network %d]\r\nEnabled=%d\r\nName=x\r\nId=%s\r\nAddress=%s\r\nPassword=secret\r\n'
+        gateway = '[General]\nId=1111111\n[DMR Network 1]\nEnabled=1\nId=222222222\nAddress=3103.master.example\n'
+        write(t + '/gateway.ini', gateway + net % (2, 0, '333333333', 'tgif.network') + net % (3, 1, '123456789', 'tgif.network') +
+              '[XLX Network]\nEnabled=1\nId=444444444\n')
+        write(ini, sections % '/dev/null')
+        time.sleep(3.5)
+        check('TGIF network: its ID is passed on', read(t + '/args').split('\n')[-2], '-s /dev/null -r 123456789')
+        n = len(read(t + '/started').split())
+        time.sleep(2.5)
+        check('unchanged: left running', len(read(t + '/started').split()), n)
+        write(t + '/gateway.ini', gateway + net % (3, 0, '123456789', 'tgif.network'))
+        time.sleep(2.5)
+        check('TGIF network switched off: no ID', read(t + '/args').split('\n')[-2], '-s /dev/null')
+        write(t + '/gateway.ini', gateway + '[DMR Network 5]\nAddress=TGIF.network\nId=987654321\nEnabled=1\n')
+        time.sleep(2.5)
+        check('last section, any order', read(t + '/args').split('\n')[-2], '-s /dev/null -r 987654321')
+        check('no password in the log', 'secret' in read(log), False)
         os.remove(t + '/started')
         write(t + '/nxlistener', read(t + '/nxlistener'), 0o755)
-        write(ini, sections % '/dev/null')
+        write(ini, sections % '/dev/zero')                  # a change, so that it starts once more
         time.sleep(2.5)
         first = int(read(t + '/started').split()[-1])
         os.kill(first, signal.SIGKILL)

@@ -19,6 +19,7 @@
 #   restore    put the stock gateway back
 #   screen     install or update support for the TGIF Nextion screen
 #   screen-status, screen-remove
+#   clone      copy this SD card to a card in a USB reader
 #   sh netlock-setup.sh config DMRGateway.ini MMDVM-Host.ini
 #                                      only ask, and print the new settings
 #
@@ -881,6 +882,9 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 		screen-remove)
 			screen_remove
 			;;
+		clone)
+			clone_card
+			;;
 	esac
 }
 
@@ -976,6 +980,39 @@ screen_menu() {
 	done
 }
 
+# Copy the SD card to one in a USB reader: the program in sd-clone/, which asks again before it writes.
+clone_card() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f /etc/pistar-os-release ] || die "this is not Pi-Star OS"
+	fetch_source
+	tool="$WORK/src/sd-clone/pi-clone.sh"
+	[ -f "$tool" ] || die "the download has no SD card copy tool in it"
+	disks=$(sh "$tool" --list) || die "cannot look for USB disks"
+	[ -n "$disks" ] || die "no card found in a USB reader, so nothing was changed.
+Put a card in a reader, plug the reader into the hotspot, and try again."
+	# turn the lines "name|description" into numbered menu entries
+	set --
+	n=0
+	old=$IFS
+	IFS='
+'
+	for line in $disks; do
+		n=$((n + 1))
+		set -- "$@" "$n" "${line%%|*}: ${line#*|}"
+	done
+	IFS=$old
+	pick=$(ui_menu "Back up SD card" "Which card should become a copy of this hotspot's SD card?
+Everything on it will be erased. You are asked to confirm on the next screen." 1 "$@" B "Back") || stop
+	[ "$pick" != B ] || stop
+	target=$(printf '%s\n' "$disks" | sed -n "${pick}s/|.*//p")
+	[ -n "$target" ] || stop
+	[ "$UI" = dialog ] && clear
+	say "The copy holds your passwords and settings: look after it like the original."
+	say "Do not use the radio or change settings until it says Done."
+	say ""
+	( umask 022; sh "$tool" "$target" ) || die "the card was not copied."
+}
+
 # One line about what is installed now.
 status() {
 	case "$(version_of "$BIN")" in
@@ -1019,6 +1056,7 @@ menu() {
 			4 "Restore: put Pi-Star's own gateway back" \
 			5 "Help: how the modes and dialing work" \
 			6 "TGIF Nextion screen: install, status, remove" \
+			7 "Back up SD card: copy it to a card in a USB reader" \
 			Q "Quit") || return 0
 		case "$choice" in
 			1) what=install ;;
@@ -1027,6 +1065,7 @@ menu() {
 			4) what=restore ;;
 			5) ( help_menu ) || true; continue ;;
 			6) screen_menu; [ -z "$QUIT" ] || return 0; continue ;;
+			7) what=clone ;;
 			Q) return 0 ;;
 		esac
 		run_task "$what"
@@ -1070,14 +1109,14 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
-		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove)
+		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|clone)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
 			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore, screen,
-screen-status, screen-remove or config)"
+screen-status, screen-remove, clone or config)"
 			;;
 	esac
 }

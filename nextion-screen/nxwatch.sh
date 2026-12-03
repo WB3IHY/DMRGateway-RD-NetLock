@@ -3,7 +3,8 @@
 # 1. Pi-Star writes MMDVM-Display's DMRIdFile back to its own list at every boot. When it does, point it at the
 #    RadioID list again (the screen needs city, state and country) and restart only the display program.
 # 2. Run the screen listener. It opens the screen's serial port (to free a screen stuck on "hold") and then runs as an
-#    unprivileged user.
+#    unprivileged user. It is told the hotspot's ID on TGIF, for the screen's "Release TG" buttons: only that number
+#    is read from the gateway settings, which also hold passwords.
 # 3. Fetch the user list once a day, at a time between 04:00 and 04:59 picked at start (after Pi-Star's own
 #    server has rebuilt it, and spread so hotspots do not all ask at once).
 # GPL v2 or later.
@@ -12,6 +13,7 @@ umask 022
 DIR=${NX_DIR:-/home/nextion-screen}
 INI=${NX_INI:-/etc/mmdvmhost/MMDVM-Display.ini}
 STOCK=${NX_STOCK:-/etc/mmdvmhost/DMRIds.dat}
+GATEWAY=${NX_GATEWAY:-/etc/dmrclients/DMRGateway.ini}
 LOG=${NX_LOG:-/var/log/nextion-screen.log}
 USER_=${NX_USER-nobody}
 EVERY=${NX_EVERY:-10}
@@ -69,6 +71,18 @@ screen_port() {
 	[ -c "$p" ] && echo "$p"
 }
 
+# The ID of the first enabled TGIF network in the gateway settings
+tgif_id() {
+	awk -F= '
+		function done_() { if (!found && on && tgif && id ~ /^[0-9]+$/) { print id; found = 1 } on = tgif = 0; id = "" }
+		{ sub(/\r$/, "") }
+		/^\[/ { done_(); net = /^\[DMR Network [0-9]+\]/ }
+		net && $1 == "Enabled" { on = $2 == "1" }
+		net && $1 == "Address" { tgif = tolower($2) == "tgif.network" }
+		net && $1 == "Id" { id = $2 }
+		END { done_() }' "$GATEWAY" 2>/dev/null
+}
+
 check_logging() {
 	level=$(sed -n '/^\[Log\]/,/^\[[^L]/s/^MQTTLevel=\([0-9]*\).*/\1/p' "$INI" 2>/dev/null | head -n 1)
 	case $level in
@@ -78,9 +92,10 @@ check_logging() {
 
 run_listener() {
 	port=$(screen_port)
-	# started without the port, and it is there now: start again, to open it
-	if [ -n "$child" ] && [ "$port" != "$opened" ] && kill -0 "$child" 2>/dev/null; then
-		say "screen port is now '${port:-none}', starting the listener again"
+	tgif=$(tgif_id)
+	# the port or the TGIF network came or changed since it was started: start again
+	if [ -n "$child" ] && [ "$port $tgif" != "$opened" ] && kill -0 "$child" 2>/dev/null; then
+		say "screen port or TGIF network changed (port ${port:-none}), starting the listener again"
 		kill "$child"
 		wait "$child"
 		child=
@@ -90,9 +105,9 @@ run_listener() {
 		wait "$child"
 		say "listener ended (status $?), starting it again"
 	fi
-	opened=$port
+	opened="$port $tgif"
 	[ -n "$port" ] || say "no serial port for the screen in $INI: a stuck screen will not be freed"
-	"$DIR/nxlistener" ${port:+-s "$port"} ${USER_:+-u "$USER_"} >>"$LOG" 2>&1 &
+	"$DIR/nxlistener" ${port:+-s "$port"} ${USER_:+-u "$USER_"} ${tgif:+-r "$tgif"} >>"$LOG" 2>&1 &
 	child=$!
 }
 

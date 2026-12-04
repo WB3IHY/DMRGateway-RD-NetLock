@@ -17,6 +17,8 @@
 #   rebuild    build and install, keep the settings
 #   reinstall  the same, but use the gateway built last time if nothing changed
 #   restore    put the stock gateway back
+#   block-9998, allow-9998
+#              stop, or let through, TGIF's announcements (calls from the networks from ID 9998)
 #   screen     install or update support for the TGIF Nextion screen
 #   screen-status, screen-remove
 #   clone      copy this SD card to a card in a USB reader
@@ -59,6 +61,8 @@ yesno() {   # yesno "question" y|n  -> exit status
 UI=text
 QUIT=
 RAWMARK="Raw mode is on"          # in gateways that have raw mode
+DROPMARK="Blocked from the networks"   # in gateways that can block talkgroups
+ANNOUNCE=9998                     # the caller ID of TGIF's announcements
 
 stop() { say ""; say "Stopped. Nothing was changed."; exit 1; }
 
@@ -816,6 +820,55 @@ Apply now? The hotspot drops briefly." y || stop
 	show_rules_to_enter
 }
 
+# $1 = settings file: whether $ANNOUNCE is in [General] NetDropID
+is_blocked() {
+	case ",$(ini_get "$1" General NetDropID | tr -d ' \r')," in *",$ANNOUNCE,"*) return 0 ;; esac
+	return 1
+}
+
+# $1 = settings file, $2 = new file, $3 = block or allow. Other numbers in the list are kept.
+set_blocked() {
+	list=$(ini_get "$1" General NetDropID | tr -d ' \r' | tr ',' '\n' | grep -v -x -e "$ANNOUNCE" -e '' | tr '\n' ',' || true)
+	[ "$3" = block ] && list="$list$ANNOUNCE,"
+	LIST="${list%,}" awk '
+		{ line = $0; sub(/\r$/, "", line) }
+		line ~ /^\[/ { general = (line == "[General]") }
+		general && line ~ /^NetDropID=/ { next }
+		{ print }
+		line == "[General]" && ENVIRON["LIST"] != "" { print "NetDropID=" ENVIRON["LIST"] }
+	' "$1" >"$2"
+}
+
+# $1 = block or allow
+announcements() {
+	case "$(version_of "$BIN")" in
+		*-RD) ;;
+		*) die "the stock gateway is installed, so nothing was changed.
+Put ours back first:  sudo sh netlock-setup.sh reinstall" ;;
+	esac
+	[ -f "$INI" ] || die "$INI is missing: set up DMR on the dashboard first"
+	grep -q "$DROPMARK" "$BIN" || die "the installed gateway is an earlier build that cannot block talkgroups, so
+nothing was changed. Choose Reinstall first, then come back."
+	if [ "$1" = block ]; then
+		! is_blocked "$INI" || { say "$ANNOUNCE is already blocked: nothing to change."; return 0; }
+		what="Block TGIF's announcements (calls from ID $ANNOUNCE, or to TG $ANNOUNCE, coming from
+any network)? What you key from the radio is not affected."
+	else
+		is_blocked "$INI" || { say "$ANNOUNCE is not blocked: nothing to change."; return 0; }
+		what="Let calls from, and to, $ANNOUNCE from the networks through again?"
+	fi
+	set_blocked "$INI" "$WORK/new.ini" "$1"
+	if [ "$1" = block ]; then
+		is_blocked "$WORK/new.ini" || die "no [General] section in $INI: nothing was changed."
+	fi
+	ui_yesno "Apply now?" "$what
+
+The hotspot drops briefly." y || stop
+	need_listener
+	SETTINGS_ONLY=1
+	install_and_check "$WORK/new.ini"
+}
+
 restore() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
 	stock="$HOME_DIR/backup/DMRGateway.stock"
@@ -842,6 +895,7 @@ leave_updater() {
 # Fetch the current netlock-setup.sh and run it. With no word after it: reinstall the gateway (after a Pi-Star update).
 #   sudo sh netlock-update.sh            reinstall the gateway
 #   sudo sh netlock-update.sh screen     install or update the TGIF screen support
+#   sudo sh netlock-update.sh block-9998 stop TGIF announcements (allow-9998 to hear them)
 #   sudo sh netlock-update.sh menu       the menu
 set -u
 cd "\$(dirname "\$0")" || exit 1
@@ -912,6 +966,14 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 			;;
 		clone)
 			clone_card
+			;;
+		block-9998)
+			preflight
+			announcements block
+			;;
+		allow-9998)
+			preflight
+			announcements allow
 			;;
 	esac
 	case "$1" in        # reached only when the task succeeded
@@ -1054,7 +1116,9 @@ status() {
 	if [ "$(ini_get "$INI" General RawMode)" = 1 ]; then m="raw mode, "; else m=""; fi
 	start=$(ini_get "$INI" General StartNet)
 	case "$start" in ""|0) start="lock off" ;; *) start="starts on $start" ;; esac
-	echo "Installed: $which, $m$start"
+	b=""
+	if is_blocked "$INI"; then b=", announcements blocked"; fi
+	echo "Installed: $which, $m$start$b"
 }
 
 # Use dialog when someone is at a terminal; add it for as long as we run.
@@ -1088,6 +1152,7 @@ menu() {
 			5 "Help: how the modes and dialing work" \
 			6 "TGIF Nextion screen: install, status, remove" \
 			7 "Back up SD card: copy it to a card in a USB reader" \
+			8 "TGIF announcements (9998): block or allow" \
 			Q "Quit") || return 0
 		case "$choice" in
 			1) what=install ;;
@@ -1097,6 +1162,7 @@ menu() {
 			5) ( help_menu ) || true; continue ;;
 			6) screen_menu; [ -z "$QUIT" ] || return 0; continue ;;
 			7) what=clone ;;
+			8) if is_blocked "$INI"; then what=allow-9998; else what=block-9998; fi ;;
 			Q) return 0 ;;
 		esac
 		run_task "$what"
@@ -1140,14 +1206,14 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
-		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|clone)
+		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|clone|block-9998|allow-9998)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
 			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore, screen,
-screen-status, screen-remove, clone or config)"
+screen-status, screen-remove, clone, block-9998, allow-9998 or config)"
 			;;
 	esac
 }

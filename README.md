@@ -49,6 +49,16 @@ that network is heard.
 
 Seen working on air: TGIF `14009990` (group and private), BrandMeister `11310997` and `310997`.
 
+## Blocking TGIF announcements
+
+TGIF's announcements come from caller ID 9998, on the talkgroup the hotspot is on. To stop them at the hotspot:
+
+       sudo sh netlock-update.sh block-9998
+
+`allow-9998` lets them through again, and menu item 8 switches between the two. The setting is
+`NetDropID=9998` in `[General]`: calls arriving from any network are discarded if the caller is that number, or if
+they are group calls to it. What you key from the radio is not affected. It survives a Reinstall.
+
 ## Install on Pi-Star
 
 1. On the dashboard, set up your DMR networks (server, ID, password) and check that you can talk through them.
@@ -189,6 +199,8 @@ trunking.
 ## Changes
 
 ### 2026-12-04
+* New gateway setting `NetDropID`, and `block-9998` / `allow-9998` (menu item 8) to stop TGIF's announcements. Tried on one Pi 4: a real
+  announcement was blocked.
 * Screen support: the listener no longer keeps the screen's serial port open. While it did, the hardware scan that
   Pi-Star ran after an update (2026.12.04.2) skipped the port and switched the display program off.
 * Screen support: requests are accepted whatever folder they name, including misspelled ones, with a leading space or

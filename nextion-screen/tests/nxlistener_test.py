@@ -294,7 +294,7 @@ def main(binary):
                 b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
-    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users'], stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -441,6 +441,32 @@ def main(binary):
             pub.publish('host/json', '{"MMDVM":{"mode":"%s"}}' % name)
             time.sleep(0.5)
             screen.read(0.3)
+
+        # page colors: the file is read at each request
+        def colors(args):
+            got = answers(3, 'getcolorset.sh' + args)
+            return got[0].split('"')[1] if got else None
+        check('colors: no file, an empty answer', colors(' 0 MMDVM '), '||NA||||')
+        with open(tmp + '/themes', 'wb') as f:
+            f.write(b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 5 \r\nSplit=0\r\n\t\r\n[D-Star]\r\nTheme=1\r\n'
+                    b'[YSF]\r\nTheme=99\r\nSplit=1\r\n[P25]\r\nTheme=8\r\nSplit=1\r\n'
+                    b'[Theme1]\r\nColor=Black\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0\r\n'
+                    b'[Theme4]\r\nColor=Blue\r\nCB1=2047\r\nCT1=14\r\nCB2=14\r\nCT2=2047\r\n'
+                    b'[Theme5]\r\nCB1=63488\r\nCT1=65504\r\nCB2=65504\r\nCT2=63588\r\n'
+                    b'[Theme8]\r\nCB1=70000\r\nCT1=1"x\r\nCB2=31\r\n')
+        for label, args, want in [
+                ('the idle page, as the screen sends it', ' 0 MMDVM ', '4|1|NA|2047|14|14|2047'),
+                ('the DMR page, spaces around =', ' 0 DMR ', '5|0|NA|63488|65504|65504|63588'),
+                ('D-Star, no Split', ' 0 D-Star', '1||NA|0|65535|65535|0'),
+                ('a theme by number', ' 4', '4||NA|2047|14|14|2047'),
+                ('a theme the file lacks', ' 0 YSF', '99|1|NA||||'),
+                ('values that are not colors are left out', ' 0 P25', '8|1|NA|||31|'),
+                ('a page the file lacks', ' 0 M17', '||NA||||'),
+                ('an unknown page', ' 4 Theme4', '||NA||||'),
+                ('no argument', '', '||NA||||')]:
+            check('colors: ' + label, colors(args), want)
+        os.remove(tmp + '/themes')
+        check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
 
         mode('DMR')
         check('no heartbeat while the host is in DMR mode', beats(3.0), 0)

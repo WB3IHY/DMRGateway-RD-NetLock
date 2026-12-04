@@ -79,7 +79,7 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 | Reinstall | `sudo sh netlock-setup.sh reinstall` | install again, settings kept; builds only if something changed |
 | Restore | `sudo sh netlock-setup.sh restore` | put Pi-Star's own gateway back |
 | Help | | how the modes and dialing work |
-| TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove` |
+| TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove`, `colors-on`, `colors-off` |
 | Back up SD card | `sudo sh netlock-setup.sh clone` | copy this card to one in a USB reader (below) |
 | | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
 
@@ -127,7 +127,12 @@ with or without the gateway above; the screen's top line (network name) needs th
 * The Last 8 Heard and last-heard detail pages are filled from the calls heard since the listener started (the last
   16 DMR callers), with location from the downloaded list. These pages hold off the display program, so the listener
   writes their answers to the screen's serial port; they need the same serial port as above.
-* Remove puts the display setting back and deletes what was added.
+* Page colors: TGIF's themes are off until you ask for them, and the screen shows its own colors.
+  `sudo sh netlock-update.sh colors-on` (or the screen menu) downloads `ColorThemes.ini` from TGIF's
+  `NX4832K035-P5` repository into `/home/pi-star/TGIFSpot`; `colors-off` sets it aside. The listener reads it each
+  time a page asks, and a file already there is never overwritten, so you can edit it. Changing themes from the
+  screen is not supported yet.
+* Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
 caller.
@@ -199,6 +204,8 @@ trunking.
 ## Changes
 
 ### 2026-12-04
+* Screen support: the screen's request for page colors is answered, and `colors-on` / `colors-off` switch TGIF's
+  themes. Tested with a simulated screen.
 * New gateway setting `NetDropID`, and `block-9998` / `allow-9998` (menu item 8) to stop TGIF's announcements. Tried on one Pi 4: a real
   announcement was blocked.
 * Screen support: the listener no longer keeps the screen's serial port open. While it did, the hardware scan that

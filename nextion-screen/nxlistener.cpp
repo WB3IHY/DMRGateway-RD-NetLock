@@ -6,8 +6,14 @@
  * from what the gateway and MMDVM-Host publish (dmr-gateway/network, dmr-gateway/keyup, host/json),
  * by writing to display/nextion-in. Anything not in the table is ignored.
  *
+ * Only the script's name is looked up. Screen files differ in the folder they name and carry slips such as a doubled
+ * "sudo" or a leading space, so those are accepted, and each unusual form is logged once.
+ *
  * The two last-heard pages (getLH8, getLH1) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
  * every answer sent through it. Those answers are written to the screen's serial port instead.
+ *
+ * The serial port is open only while something is being written to it. Pi-Star's hardware scan, which also runs on the
+ * first start after an update, skips a port another program holds, and then switches the display program off.
  *
  * It also sends the heartbeat the screen waits for (MMDVM.status.val=24 and click S0,1);
  * without it the screen sends restartMMDVM.sh every 10 seconds. It pauses while the host is in any mode with its own page.
@@ -22,7 +28,7 @@
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
  *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
- *                   [-s screen serial port] [-u user to run as once the port is open]
+ *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port]
  *
  * GPL v2 or later, like the gateway.
@@ -45,9 +51,11 @@
 #include <mutex>
 #include <netdb.h>
 #include <pwd.h>
+#include <set>
 #include <signal.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <vector>
@@ -58,7 +66,8 @@ using json = nlohmann::json;
 
 static const char* TOPIC_OUT = "display/nextion-out";
 static const char* TOPIC_IN  = "display/nextion-in";
-static const char* SCRIPTS   = "sudo /usr/local/etc/Nextion_Support/";
+// How the screen files known to us name a script. Any other form is accepted too, and logged.
+static const char* USUAL[]   = {"sudo /usr/local/etc/Nextion_Support/", "sudo /home/pi-star/TGIFSpot/", " /home/pi-star/Scripts/"};
 
 static std::mutex  g_lock;
 static std::string g_network = "NA|NA|NA";   // answer to getDMRnetwork
@@ -102,7 +111,7 @@ static const std::chrono::milliseconds REFILL_AFTER(3000);    // the page's own 
 enum class Step { NONE, ANSWER, PAGE, REFILL };               // the next thing a recovery waits for
 
 static std::mutex        g_recLock;
-static int               g_port = -1;                         // the screen's serial port, -1: no recovery
+static std::string       g_screen;                            // the screen's serial port, empty: nothing is written to it
 static Clock::time_point g_armed;                             // a hold before this belongs to a page that has just loaded
 static Clock::time_point g_held;                              // when that hold came
 static bool              g_holding = false, g_asked = false;
@@ -131,14 +140,16 @@ static void toScreen(const std::string& text)
 	::mosquitto_publish(g_mosq, nullptr, TOPIC_IN, (int)text.size(), text.c_str(), 0, false);
 }
 
-// One write per instruction: the kernel does not mix it into one of MMDVM-Display's
+// Opened for each use and closed again, so that a hardware scan finds the port free. One write per instruction:
+// the kernel does not mix it into one of MMDVM-Display's. The speed MMDVM-Display set is left alone.
 static void toPort(const char* instruction)
 {
 	std::string bytes = std::string(instruction) + "\xFF\xFF\xFF";
-	if (::write(g_port, bytes.data(), bytes.size()) == (ssize_t)bytes.size())
-		return;
-	say("cannot write to the screen's port (%s): stopping, to open it again", ::strerror(errno));
-	::exit(4);
+	int fd = ::open(g_screen.c_str(), O_WRONLY | O_APPEND | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0 || ::write(fd, bytes.data(), bytes.size()) != (ssize_t)bytes.size())
+		say("cannot write to the screen's port (%s)", ::strerror(errno));
+	if (fd >= 0)
+		::close(fd);
 }
 
 // MMDVM-Display's log says that the screen sent a hold or a resume, not which: they come in pairs
@@ -180,7 +191,7 @@ static void modeChanged(bool away)
 static void recover()
 {
 	std::lock_guard<std::mutex> lock(g_recLock);
-	if (g_port < 0)
+	if (g_screen.empty())
 		return;
 	auto now = Clock::now();
 	if (g_holding && now - g_held >= STUCK_AFTER) {
@@ -395,23 +406,69 @@ static void releaseTalkgroup(const std::string& args)
 	std::thread([server, path] { say("TG release: %s", httpGet(server, path).c_str()); }).detach();
 }
 
+// A screen command taken apart: "sudo /some/folder/<script>.sh [arguments]". The folder is only a label, since no
+// script is ever run: any is accepted, as are leading spaces and "sudo" given twice or not at all.
+struct Command {
+	std::string prefix, script, args;
+};
+
+static bool parseCommand(const std::string& command, Command& c)
+{
+	size_t at = command.find_first_not_of(' ');
+	while (at != std::string::npos && command.compare(at, 5, "sudo ") == 0)
+		at = command.find_first_not_of(' ', at + 5);
+	if (at == std::string::npos || command[at] != '/')
+		return false;
+	size_t dot = command.find(".sh", at);
+	if (dot == std::string::npos || (dot + 3 < command.size() && command[dot + 3] != ' '))
+		return false;
+	for (size_t i = at; i < dot; i++) {
+		char ch = command[i];
+		if (!::isalnum((unsigned char)ch) && ch != '/' && ch != '_' && ch != '-' && ch != '.')
+			return false;
+	}
+	size_t slash = command.rfind('/', dot);
+	c.prefix = command.substr(0, slash + 1);
+	c.script = command.substr(slash + 1, dot - slash - 1);
+	c.args = command.substr(dot + 3);
+	while (!c.args.empty() && c.args.back() == ' ')
+		c.args.pop_back();
+	return !c.script.empty();
+}
+
+// Logs a command written in a form no known screen file should use, once each: a list of what to correct in the screen
+static void noteForm(const Command& c)
+{
+	for (const char* usual : USUAL) {
+		if (c.prefix == usual)
+			return;
+	}
+	static std::set<std::string> seen;                     // only the MQTT thread comes here
+	if (seen.size() < 100U && seen.insert(c.prefix + c.script).second)
+		say("unusual form accepted: \"%s%s.sh\"", c.prefix.c_str(), c.script.c_str());
+}
+
 // Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
 static bool onButton(const std::string& command)
 {
-	static const std::string release = std::string(SCRIPTS) + "releasetg.sh";
-	if (command.compare(0, release.size(), release) == 0) {
-		releaseTalkgroup(command.substr(release.size()));
+	Command c;
+	if (!parseCommand(command, c))
+		return false;
+	if (c.script == "releasetg") {
+		noteForm(c);
+		releaseTalkgroup(c.args);
 		return true;
 	}
 	// the screen only raises this from the idle page: we missed the return to idle, so beat again
-	if (command == " /home/pi-star/Scripts/restartMMDVM.sh") {
+	if (c.script == "restartMMDVM" && c.args.empty()) {
+		noteForm(c);
 		g_callPage = false;
 		return true;
 	}
 	return false;
 }
 
-// payload: 0xF1, the reply number, then "sudo /usr/local/etc/Nextion_Support/<script>.sh [arguments]"
+// payload: 0xF1, the reply number, then the command
 static void sendAnswer(const std::string& field)
 {
 	toScreen(field);
@@ -446,22 +503,18 @@ static void onRequest(const unsigned char* data, int len)
 		return;                         // nothing else without a reply is ours
 
 	unsigned int number = data[1];
-	std::string command((const char*)data + 2, (size_t)len - 2);
-	if (number < 1 || number > 31 || command.compare(0, ::strlen(SCRIPTS), SCRIPTS) != 0)
+	Command parsed;
+	if (number < 1 || number > 31 || !parseCommand(std::string((const char*)data + 2, (size_t)len - 2), parsed))
 		return;
-
-	std::string rest = command.substr(::strlen(SCRIPTS));
-	size_t dot = rest.find(".sh");
-	if (dot == std::string::npos)
-		return;
-	std::string script = rest.substr(0, dot);
-	std::string args = rest.substr(dot + 3);
+	const std::string& script = parsed.script;
+	const std::string& args = parsed.args;
 	for (char c : args) {               // nothing but plain words may follow the script name
 		// a callsign asked about may carry a suffix: "N0CALL/P". It is only compared, never used as a path
 		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1"))
 			return;
 	}
 
+	noteForm(parsed);
 	std::string value;
 	if (!answerFor(script, args, value)) {
 		say("ignored: %s", script.c_str());
@@ -479,7 +532,7 @@ static void onRequest(const unsigned char* data, int len)
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
-	if ((script == "getLH8" || script == "getLH1") && g_port >= 0) {
+	if ((script == "getLH8" || script == "getLH1") && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
 		return;
@@ -823,19 +876,22 @@ int main(int argc, char** argv)
 		return 3;
 	}
 
-	// The screen's port is root's: open it first, then give up root. MMDVM-Display has set the speed; it is left alone.
-	if (!screen.empty()) {
-		g_port = ::open(screen.c_str(), O_WRONLY | O_APPEND | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-		if (g_port < 0)
-			say("cannot open %s (%s): a stuck screen will not be freed", screen.c_str(), ::strerror(errno));
-	}
+	// The screen's port belongs to root and a group. It is opened only when written to, so keep that group (never
+	// root's) when giving up root.
+	g_screen = screen;
 	if (!user.empty()) {
+		struct stat st;
+		gid_t keep = 0;
+		if (!screen.empty() && ::stat(screen.c_str(), &st) == 0 && (st.st_mode & S_IWGRP) != 0)
+			keep = st.st_gid;
 		struct passwd* who = ::getpwnam(user.c_str());
-		if (who == nullptr || ::setgroups(0, nullptr) != 0 || ::setgid(who->pw_gid) != 0 || ::setuid(who->pw_uid) != 0) {
+		if (who == nullptr || ::setgroups(keep != 0 ? 1 : 0, &keep) != 0 || ::setgid(who->pw_gid) != 0 || ::setuid(who->pw_uid) != 0) {
 			::fprintf(stderr, "cannot run as %s\n", user.c_str());
 			return 1;
 		}
 	}
+	if (!screen.empty() && ::access(screen.c_str(), W_OK) != 0)
+		say("cannot write to %s (%s): a stuck screen will not be freed", screen.c_str(), ::strerror(errno));
 
 	::signal(SIGTERM, stop);
 	::signal(SIGINT, stop);

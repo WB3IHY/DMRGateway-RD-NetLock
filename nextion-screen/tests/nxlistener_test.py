@@ -4,7 +4,7 @@
 From src/DMRGateway/nextion-screen, in the build root with no outside network:
     ENTER_OPTS=--unshare-net ../../../build/enter.sh sh -c 'cd /src/DMRGateway/nextion-screen && python3 -u tests/nxlistener_test.py ./nxlistener'
 """
-import re, socket, struct, subprocess, sys, tempfile, threading, time
+import os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 
 def text(s):
@@ -162,6 +162,25 @@ def stuck_screen(binary, tmp):
         check('and so does the detail page', written(0.5), b'result05.txt="na|na|na|na|No call heard yet|na|na|na|na"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getDMRnetwork.sh')
         check('other answers do not', written(0.5), b'')
+
+        def holds_port():
+            d = '/proc/%d/fd' % proc.pid
+            targets = []
+            for f in os.listdir(d):
+                try:
+                    targets.append(os.readlink(d + '/' + f))
+                except OSError:
+                    pass
+            return os.path.realpath(port) in targets
+
+        check("the screen's port is not held between writes", holds_port(), False)
+        os.rename(port, port + '.gone')
+        asks('getLH8.sh 0')
+        time.sleep(0.5)
+        check('port missing: said so, and still running', (proc.poll(), 'cannot write to the screen' in open(tmp + '/rec.log').read()), (None, True))
+        os.rename(port + '.gone', port)
+        asks('getLH8.sh 0')
+        check('port back: written again', written(0.5).startswith(b'result05.txt='), True)
     finally:
         proc.terminate()
         proc.wait(10)
@@ -393,6 +412,28 @@ def main(binary):
                 ('reply number 0', 0, 'getDMRnetwork.sh', b'\xf1'),
                 ('reply number 40', 40, 'getDMRnetwork.sh', b'\xf1')]:
             check('no answer: ' + label, answers(number, command, prefix=prefix), [])
+        def raw(text):
+            screen.read(0.2)
+            pub.publish('display/nextion-out', b'\xf1\x09' + text)
+            return [p for t_, p in screen.read(1.0) if p.startswith(b'result09')]
+
+        usual = raw(b'sudo /usr/local/etc/Nextion_Support/getDMRnetwork.sh')
+        # the forms found in the 2026-12-04 screen file, and near relatives
+        for label, text in [
+                ('new folder', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                ('sudo twice', b'sudo sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                ('leading space', b' sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                ('misspelled folder', b'sudo /home/pi-star/TGIFSpotrt/getDMRnetwork.sh'),
+                ('no sudo', b'/home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                ('trailing space', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh ')]:
+            got = raw(text)
+            check('screen form accepted: ' + label, (len(got), got == usual), (1, True))
+        for label, text in [
+                ('no folder at all', b'sudo getDMRnetwork.sh'),
+                ('another program first', b'sudo /bin/sh /x/getDMRnetwork.sh'),
+                ('shell characters in the folder', b'sudo /x;reboot/getDMRnetwork.sh'),
+                ('.sh followed by more', b'sudo /x/getDMRnetwork.shx')]:
+            check('not accepted: ' + label, raw(text), [])
         def beats(seconds):
             return sum(1 for t, p in screen.read(seconds) if p == b'MMDVM.status.val=24')
 

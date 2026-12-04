@@ -92,6 +92,10 @@ with or without the gateway above; the screen's top line (network name) needs th
 
 * A listener answers the screen's requests from MQTT and sends the heartbeat it waits for. It never runs the
   commands the screen sends.
+* Only the name of the script a request asks for is used, so screen files naming another folder, or with a doubled
+  `sudo` or a stray space, still work. Each unusual form is logged once, as a list of what to correct in the screen.
+* The screen's serial port is open only while the listener writes to it, so Pi-Star's hardware scan can find the
+  screen.
 * The list of DMR users (callsign, name, city, state, country) is downloaded from `pistar.uk` at install and
   every night between 4 and 5 am. A download that looks wrong is ignored and the old list stays.
 * Pi-Star points the display back at its own shorter list at every boot; a small root helper changes that
@@ -178,6 +182,12 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-04
+* Screen support: the listener no longer keeps the screen's serial port open. While it did, the hardware scan that
+  Pi-Star ran after an update (2026.12.04.2) skipped the port and switched the display program off.
+* Screen support: requests are accepted whatever folder they name, including misspelled ones, with a leading space or
+  a doubled `sudo`.
 
 ### 2026-12-03
 * TGIF Nextion screen: the Last 8 Heard page's answers now reach the screen (they are written to its serial port),

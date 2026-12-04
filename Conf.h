@@ -109,6 +109,7 @@ public:
 	unsigned int getDMRNetworkNumber(unsigned int index) const;
 	unsigned int getRFTimeout() const;
 	std::vector<unsigned int> getRFDropPC() const;
+	std::vector<unsigned int> getNetDropID() const;
 	unsigned int getNetTimeout() const;
 	std::string  getRptAddress() const;
 	unsigned short getRptPort() const;
@@ -220,6 +221,7 @@ private:
 	unsigned short m_localPort;
 	unsigned int m_rfTimeout;
 	std::vector<unsigned int> m_rfDropPC;
+	std::vector<unsigned int> m_netDropID;
 	unsigned int m_netTimeout;
 	bool         m_ruleTrace;
 	bool         m_debug;

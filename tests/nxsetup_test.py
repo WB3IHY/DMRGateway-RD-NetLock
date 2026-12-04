@@ -162,5 +162,29 @@ rc, err, did = run(d, 'main menu', '7\n1\nerase sda\n\nQ\n')
 check('clone from the menu: failure reported, back to the menu',
       rc == 0 and 'was not copied' in err and 'clone sda [erase sda]' in did, (rc, err, did))
 
+# blocking TG 9998: only the one setting changes, other numbers in the list stay
+def blocked(general, how):
+    d = setup()
+    ini = '[General]\nId=1\n' + general + 'StartNet=0\n[DMR Network 1]\nNetDropID=5\n'
+    open(d + '/gw.ini', 'w').write(ini)
+    rc, err, did = run(d, 'set_blocked $T/gw.ini $T/new.ini %s; is_blocked $T/new.ini && echo yes >&2 || echo no >&2' % how)
+    return ini, open(d + '/new.ini').read(), err.strip()
+
+
+old, new, said = blocked('', 'block')
+check('block 9998: one line added under [General]', new == old.replace('[General]\n', '[General]\nNetDropID=9998\n') and said == 'yes', new + said)
+_, back, said = blocked('NetDropID=9998\n', 'allow')
+check('allow 9998: the line removed, nothing else', back == old and said == 'no', back + said)
+_, new, said = blocked('NetDropID=777, 9998\n', 'allow')
+check('allow 9998: other numbers kept', '\nNetDropID=777\n' in new and said == 'no', new + said)
+_, new, said = blocked('NetDropID=99980\n', 'block')
+check('block 9998: a longer number is not mistaken for it', '\nNetDropID=99980,9998\n' in new and said == 'yes', new + said)
+for how, version, word in (('block-9998', '20261028', 'stock gateway'), ('block-9998', '20261028-RD', 'earlier build')):
+    d = setup(version=version)
+    open(d + '/gw.ini', 'w').write('[General]\n')
+    open(d + '/bin', 'w').write('old')
+    rc, err, did = run(d, 'INI=$T/gw.ini; preflight() { :; }; main ' + how)
+    check('block with %s: refused, nothing changed' % word, rc != 0 and word in err and open(d + '/gw.ini').read() == '[General]\n', err)
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

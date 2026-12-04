@@ -426,6 +426,10 @@ int CDMRGateway::run()
 
 	unsigned int rfTimeout  = m_conf.getRFTimeout();
 	std::vector<unsigned int> rfDropPC = m_conf.getRFDropPC();
+	std::vector<unsigned int> netDropID = m_conf.getNetDropID();
+	for (unsigned int id : netDropID)
+		LogMessage("Blocked from the networks: %u", id);
+	std::vector<unsigned int> droppedStream(m_dmrNetworkCount, 0U);	// each network's last blocked call, to log it once
 	unsigned int netTimeout = m_conf.getNetTimeout();
 
 	CTimer* timer[3U];
@@ -826,6 +830,16 @@ int CDMRGateway::run()
 		for (unsigned int i = 0; i < m_dmrNetworkCount; i++) {
 			if (m_networkEnabled[i] && (m_dmrNetworks[i] != nullptr)) {
 				ret = m_dmrNetworks[i]->read(data);
+				// Discarded before anything else sees it: it must not hold the slot
+				if (ret && (std::find(netDropID.begin(), netDropID.end(), data.getSrcId()) != netDropID.end() ||
+						(data.getFLCO() == FLCO::GROUP && std::find(netDropID.begin(), netDropID.end(), data.getDstId()) != netDropID.end()))) {
+					if (data.getStreamId() != droppedStream[i]) {
+						droppedStream[i] = data.getStreamId();
+						LogMessage("%s, blocked a call from %u to %s%u", m_dmrNetworks[i]->getName().c_str(), data.getSrcId(), data.getFLCO() == FLCO::GROUP ? "TG" : "", data.getDstId());
+					}
+					ret = false;
+					data.setMessageFlag(false);
+				}
 				if(m_trunkingEnabled && data.getMessageFlag()) {
 					m_repeater->write(data);
 					ret = false;

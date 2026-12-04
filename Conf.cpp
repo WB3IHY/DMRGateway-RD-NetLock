@@ -216,6 +216,18 @@ bool CConf::read()
 					p = ::strtok(nullptr, ",\r\n");
 				}
 			}
+			else if (::strcmp(key, "NetDropID") == 0) {
+				// Calls from any network whose caller, or talkgroup, is one
+				// of these numbers as the network sends them are discarded
+				// (announcements, for example). Comma-separated.
+				char* p = ::strtok(value, ",\r\n");
+				while (p != nullptr) {
+					unsigned int id = (unsigned int)::atoi(p);
+					if (id > 0U)
+						m_netDropID.push_back(id);
+					p = ::strtok(nullptr, ",\r\n");
+				}
+			}
 			else if (::strcmp(key, "NetTimeout") == 0)
 				m_netTimeout = (unsigned int)::atoi(value);
 			else if (::strcmp(key, "RptAddress") == 0)
@@ -541,6 +553,11 @@ unsigned int CConf::getRFTimeout() const
 std::vector<unsigned int> CConf::getRFDropPC() const
 {
 	return m_rfDropPC;
+}
+
+std::vector<unsigned int> CConf::getNetDropID() const
+{
+	return m_netDropID;
 }
 
 unsigned int CConf::getNetTimeout() const

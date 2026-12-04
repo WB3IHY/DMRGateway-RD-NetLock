@@ -27,9 +27,12 @@
  * The screen's "Release TG" buttons: it asks TGIF's web service to move the hotspot to talkgroup 4000, the request the
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
  *
+ * Page colors: getcolorset is answered from TGIF's ColorThemes.ini, read at each request. Without the file the answer
+ * is empty and the screen keeps its own colors.
+ *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
- *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port]
+ *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port] [-T color themes file]
  *
  * GPL v2 or later, like the gateway.
  */
@@ -81,6 +84,8 @@ static std::vector<Heard> g_heard;           // last 16 callers, newest first, o
 static std::string g_userFile;               // RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY
 static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
+// ColorThemes.ini, the first that opens. /home survives Pi-Star updates; /etc is where Pi-Star 4 kept it.
+static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
 static mosquitto*  g_mosq = nullptr;
 static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
 static std::string g_tgifServer = "tgif.network:5040";
@@ -299,6 +304,82 @@ static bool lookupId(unsigned int id, std::string& call, std::string& name)
 	return found;
 }
 
+// The value of "key=" in [section], empty if there is none
+static std::string iniValue(FILE* f, const std::string& section, const char* key)
+{
+	std::string header = "[" + section + "]";
+	size_t n = ::strlen(key);
+	bool inside = false;
+	char line[256];
+	::rewind(f);
+	while (::fgets(line, sizeof(line), f) != nullptr) {
+		const char* p = line + ::strspn(line, " \t");
+		if (*p == '[') {
+			inside = ::strncmp(p, header.c_str(), header.size()) == 0;
+			continue;
+		}
+		if (!inside || ::strncmp(p, key, n) != 0)
+			continue;
+		p += n;
+		p += ::strspn(p, " \t");
+		if (*p != '=')
+			continue;
+		p++;
+		p += ::strspn(p, " \t");
+		std::string value(p, ::strcspn(p, "\r\n"));
+		while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+			value.pop_back();
+		return value;
+	}
+	return "";
+}
+
+// A theme number, split flag or RGB565 color: anything else is left out of the answer
+static std::string number(const std::string& value)
+{
+	if (value.empty() || value.size() > 5U || value.find_first_not_of("0123456789") != std::string::npos || ::atol(value.c_str()) > 65535L)
+		return "";
+	return value;
+}
+
+// getcolorset.sh <theme> [<page>]: theme|split|NA|CB1|CT1|CB2|CT2, as the Pi-Star 4 script printed it. With a page name
+// the theme is the one that page's section names, and the first argument does not count.
+static std::string colorSet(const std::string& args)
+{
+	std::vector<std::string> word(1);
+	for (char c : args) {
+		if (c != ' ')
+			word.back() += c;
+		else if (!word.back().empty())
+			word.emplace_back();
+	}
+	if (word.front().empty())
+		word.erase(word.begin());
+	word.resize(2);
+
+	FILE* f = nullptr;
+	for (const std::string& path : g_themes)
+		if ((f = ::fopen(path.c_str(), "r")) != nullptr)
+			break;
+	if (f == nullptr)
+		return "||NA||||";                           // the screen keeps its own colors
+
+	std::string theme, split;
+	if (word[1].empty())
+		theme = number(word[0]);
+	else
+		for (const char* page : {"MMDVM", "DMR", "YSF", "P25", "NXDN", "D-Star", "M17"})
+			if (word[1] == page) {
+				theme = number(iniValue(f, page, "Theme"));
+				split = number(iniValue(f, page, "Split"));
+			}
+	std::string out = theme + "|" + split + "|NA";
+	for (const char* key : {"CB1", "CT1", "CB2", "CT2"})
+		out += "|" + (theme.empty() ? "" : number(iniValue(f, "Theme" + theme, key)));
+	::fclose(f);
+	return out;
+}
+
 static std::string heardPage(unsigned int page);
 static std::string heardDetail(const std::string& call);
 
@@ -310,6 +391,8 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = answerTemp();
 	else if (script == "getDMRnetwork")
 		out = g_network;
+	else if (script == "getcolorset")
+		out = colorSet(args);
 	else if (script == "getLH8") {
 		unsigned int page = 0;
 		if (!args.empty() && args.find_first_not_of(' ') != std::string::npos)
@@ -862,6 +945,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];
 		else if (!::strcmp(argv[i], "-r")) g_tgifId = argv[i + 1];
 		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
+		else if (!::strcmp(argv[i], "-T")) g_themes = {argv[i + 1]};
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)
@@ -920,6 +1004,7 @@ int main(int argc, char** argv)
 	::mosquitto_loop_start(g_mosq);
 
 	say("started, heartbeat every %d s", seconds);
+	say("Screen colors from %s, if it is there", g_themes.front().c_str());
 	while (g_run) {
 		if (!g_callPage) {
 			toScreen("MMDVM.status.val=24");

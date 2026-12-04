@@ -21,6 +21,8 @@
 #              stop, or let through, TGIF's announcements (calls from the networks from ID 9998)
 #   screen     install or update support for the TGIF Nextion screen
 #   screen-status, screen-remove
+#   colors-on, colors-off
+#              TGIF's page colors on the screen, or the screen's own
 #   clone      copy this SD card to a card in a USB reader
 #   sh netlock-setup.sh config DMRGateway.ini MMDVM-Host.ini
 #                                      only ask, and print the new settings
@@ -896,6 +898,7 @@ leave_updater() {
 #   sudo sh netlock-update.sh            reinstall the gateway
 #   sudo sh netlock-update.sh screen     install or update the TGIF screen support
 #   sudo sh netlock-update.sh block-9998 stop TGIF announcements (allow-9998 to hear them)
+#   sudo sh netlock-update.sh colors-on  TGIF's page colors on the screen (colors-off to stop)
 #   sudo sh netlock-update.sh menu       the menu
 set -u
 cd "\$(dirname "\$0")" || exit 1
@@ -964,6 +967,12 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 		screen-remove)
 			screen_remove
 			;;
+		colors-on)
+			screen_colors on
+			;;
+		colors-off)
+			screen_colors off
+			;;
 		clone)
 			clone_card
 			;;
@@ -983,6 +992,8 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 
 # Support for the TGIF Nextion screen: the program in nextion-screen/, installed by its own script.
 SCREEN_DIR=/home/nextion-screen
+COLORMARK="Screen colors from"      # in listeners that answer for colors
+THEMES_URL="https://raw.githubusercontent.com/TGIF-Network/NX4832K035-P5/master/ColorThemes.ini"
 DISPLAYINI=/etc/mmdvmhost/MMDVM-Display.ini
 SCREEN_DEPS="build-base mosquitto-dev nlohmann-json"
 
@@ -1056,16 +1067,56 @@ Pi-Star sets it?" n || stop
 	sh "$SCREEN_DIR/nxscreen.sh" remove || die "it was not completely removed."
 }
 
+# $1 = on or off: TGIF's page colors on the screen. They come from ColorThemes.ini, which the listener reads each
+# time a page asks, so nothing is restarted. A file already there is never overwritten: it may hold the user's own colors.
+screen_colors() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	dir="$(dirname "$HOME_DIR")/TGIFSpot"
+	file="$dir/ColorThemes.ini"
+	if [ "$1" = off ]; then
+		[ -f "$file" ] || { say "The colors are not on: nothing to change."; return 0; }
+		mv "$file" "$file.off" || die "$file could not be renamed: nothing was changed."
+		say "Colors off. Each page goes back to the screen's own colors when next shown."
+		return 0
+	fi
+	[ -f "$SCREEN_DIR/nxlistener" ] && grep -q "$COLORMARK" "$SCREEN_DIR/nxlistener" ||
+		die "the screen support installed here is missing or too old for colors, so nothing was
+changed. Install or update it first:  sudo sh netlock-setup.sh screen"
+	[ ! -f "$file" ] || { say "The colors are already on ($file)."; return 0; }
+	if [ ! -f "$file.off" ]; then
+		say "Downloading TGIF's color themes..."
+		wget -q -O "$WORK/themes.ini" "$THEMES_URL" &&
+			tr -d '\r' <"$WORK/themes.ini" | grep -q -x '\[MMDVM\]' &&
+			tr -d '\r' <"$WORK/themes.ini" | grep -q -x '\[Theme0\]' ||
+			die "TGIF's ColorThemes.ini could not be downloaded, so nothing was changed."
+	fi
+	if [ ! -d "$dir" ]; then
+		( umask 022; mkdir -p "$dir" ) || die "cannot make $dir"
+		chown "$(stat -c %u:%g "$(dirname "$dir")")" "$dir" || die "cannot set the owner of $dir"
+	fi
+	if [ -f "$file.off" ]; then
+		mv "$file.off" "$file" || die "$file.off could not be renamed: nothing was changed."
+		say "Colors on again, with the file as you left it."
+	else
+		cp "$WORK/themes.ini" "$file.new" && chmod 644 "$file.new" &&
+			chown "$(stat -c %u:%g "$dir")" "$file.new" && mv "$file.new" "$file" || die "could not write $file"
+		say "Colors on. TGIF's themes are in $file"
+	fi
+	say "Each page takes them when next shown."
+}
+
 screen_menu() {
 	pick=1
 	while :; do
 		if [ -f "$SCREEN_DIR/nxscreen.sh" ]; then now="Screen support is installed."; else now="Screen support is not installed."; fi
 		pick=$(ui_menu "TGIF Nextion screen" "$now" "$pick" \
-			1 "Install or update" 2 "Status: is it running" 3 "Remove" B "Back") || return 0
+			1 "Install or update" 2 "Status: is it running" 3 "Remove" 4 "TGIF page colors: on or off" \
+			B "Back") || return 0
 		case "$pick" in
 			1) what=screen ;;
 			2) what=screen-status ;;
 			3) what=screen-remove ;;
+			4) if [ -f "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini" ]; then what=colors-off; else what=colors-on; fi ;;
 			*) return 0 ;;
 		esac
 		run_task "$what"
@@ -1206,14 +1257,14 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
-		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|clone|block-9998|allow-9998)
+		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
 			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore, screen,
-screen-status, screen-remove, clone, block-9998, allow-9998 or config)"
+screen-status, screen-remove, colors-on, colors-off, clone, block-9998, allow-9998 or config)"
 			;;
 	esac
 }

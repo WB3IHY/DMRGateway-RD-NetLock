@@ -129,6 +129,56 @@ _, third, _ = run(d, 'source_id "$T/gw" >&2')
 check('gateway code still counts', third != first, (first, third))
 
 
+# TGIF's page colors: downloaded once, switched off by renaming, never overwritten
+THEMES = '[MMDVM]\r\nTheme=4\r\n[Theme0]\r\nCB1=1\r\n'
+WGET = 'wget() { echo "wget $4" >>"$T/did"; [ -f "$T/served" ] && cp "$T/served" "$3"; }\n'
+
+
+def colors(d, how, served=THEMES):
+    if served is None:
+        if os.path.exists(d + '/served'):
+            os.remove(d + '/served')
+    else:
+        with open(d + '/served', 'w', newline='') as f:
+            f.write(served)
+    open(d + '/did', 'w').close()
+    return run(d, WGET + 'main colors-' + how)
+
+
+def read(path):
+    return open(path, newline='').read() if os.path.exists(path) else None
+
+
+d = setup()
+themes = d + '/TGIFSpot/ColorThemes.ini'
+rc, err, did = colors(d, 'on')
+check('colors: refused without screen support', rc != 0 and 'nothing was' in err and 'wget' not in did and
+      not os.path.exists(d + '/TGIFSpot'), err + did)
+os.makedirs(d + '/screen')
+with open(d + '/screen/nxlistener', 'w') as f:
+    f.write('an earlier listener')
+rc, err, did = colors(d, 'on')
+check('colors: refused with an earlier listener', rc != 0 and 'too old' in err and 'wget' not in did, err + did)
+with open(d + '/screen/nxlistener', 'w') as f:
+    f.write('\0Screen colors from %s\0')
+for label, served in (('no download', None), ('a download that is not the file', '<html>404</html>\n')):
+    rc, err, did = colors(d, 'on', served)
+    check('colors: %s changes nothing' % label, rc != 0 and 'nothing was changed' in err and not os.path.exists(themes), err)
+rc, err, did = colors(d, 'on')
+check('colors on: the file is fetched from TGIF', rc == 0 and read(themes) == THEMES and
+      'TGIF-Network/NX4832K035-P5/master/ColorThemes.ini' in did, err + did)
+check('colors on: everyone may read it', os.stat(themes).st_mode & 0o777 == 0o644, oct(os.stat(themes).st_mode))
+with open(themes, 'w') as f:
+    f.write('my own')
+rc, err, did = colors(d, 'on')
+check('colors on again: a file already there is left alone', rc == 0 and read(themes) == 'my own' and 'wget' not in did, err)
+rc, err, did = colors(d, 'off')
+check('colors off: the file is set aside', rc == 0 and read(themes) is None and read(themes + '.off') == 'my own', err)
+rc, err, did = colors(d, 'off')
+check('colors off twice: nothing to change', rc == 0 and 'not on' in err, err)
+rc, err, did = colors(d, 'on', None)
+check('colors back on: the same file, no download', rc == 0 and read(themes) == 'my own' and 'wget' not in did, err + did)
+
 # the SD card copy
 TOOL = '''[ "$1" = --list ] && { cat "$T/disks"; exit 0; }
 read -r a; echo "clone $1 [$a] $(umask)" >>"$T/did"; [ ! -f "$T/nocopy" ]

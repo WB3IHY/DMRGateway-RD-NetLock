@@ -57,6 +57,35 @@ check('install: builds and runs the screen installer', rc == 0 and 'make\n' in d
       'nxscreen install %s/home/screen-build' % d in did and 'Done.' in err, err + did)
 check('install: compiler removed again', 'apk del .netlock-build' in did, did)
 check('install: build folder tidied', not os.path.exists(d + '/home/screen-build'))
+up = d + '/netlock-update.sh'
+check('install: leaves the updater, and says how to use it', os.path.exists(up) and 'netlock-update.sh' in err, err)
+
+
+def update(args, served):
+    """Run the updater with a stand-in wget that serves the text given, or fails for None."""
+    stub = d + '/stub'
+    os.makedirs(stub, exist_ok=True)
+    if served is not None:
+        open(d + '/served', 'w').write(served)
+    with open(stub + '/wget', 'w') as f:
+        f.write('#!/bin/sh\n' + ('exit 1\n' if served is None else 'echo "$3" >%s/url; cp %s/served "$3"; echo "$4" >%s/url\n' % (d, d, d)))
+    os.chmod(stub + '/wget', 0o755)
+    return subprocess.run([SHELL, up] + args, env=dict(os.environ, PATH=stub + ':' + os.environ['PATH']),
+                          capture_output=True, text=True, timeout=60)
+
+
+FAKE = '#!/bin/sh\nmain() { echo "ran $1"; }\nmain "$@"\n'
+p = update([], FAKE)
+check('updater: fetches and reinstalls', p.returncode == 0 and p.stdout == 'ran reinstall\n', p.stdout + p.stderr)
+check('updater: fetches from the published branch', open(d + '/url').read().strip() ==
+      'https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock/network-lock/install/netlock-setup.sh', open(d + '/url').read())
+p = update(['screen'], FAKE)
+check('updater: passes the word given', p.stdout == 'ran screen\n', p.stdout + p.stderr)
+for label, served in (('no network', None), ('cut-off download', FAKE[:25]), ('a web error page', '<html>no</html>\n')):
+    p = update([], served)
+    check('updater, %s: says so, runs nothing, keeps the old copy' % label, p.returncode == 1 and p.stdout == '' and
+          'Nothing was changed' in p.stderr and 'sh netlock-setup.sh reinstall' in p.stderr and
+          open(d + '/netlock-setup.sh').read() == FAKE and not os.path.exists(d + '/netlock-setup.sh.new'), p.stdout + p.stderr)
 check('install: gateway present, no warning', 'will not show the' not in err, err)
 rc, err, did = run(d, 'main screen-remove', 'y\n')
 check('remove', rc == 0 and 'nxscreen remove' in did and not os.path.exists(d + '/screen'), err + did)

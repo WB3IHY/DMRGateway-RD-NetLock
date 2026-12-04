@@ -105,9 +105,13 @@ with or without the gateway above; the screen's top line (network name) needs th
 * The screen's two "Release TG" buttons work: the listener asks TGIF's web service to move the hotspot to talkgroup
   4000, the request the old Pi-Star 4 script sent. It needs an enabled DMR network with `Address=tgif.network` in the
   gateway settings; only that network's ID is read from them. The request, with that ID, goes unencrypted.
+* The Last 8 Heard and last-heard detail pages are filled from the calls heard since the listener started (the last
+  16 DMR callers), with location from the downloaded list. These pages hold off the display program, so the listener
+  writes their answers to the screen's serial port; they need the same serial port as above.
 * Remove puts the display setting back and deletes what was added.
 
-Working so far: the main screen during and after DMR calls. Not yet: the Lastheard and Last 8 Heard pages.
+Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
+caller.
 Other modes are covered by simulated tests only.
 
 ## Back up the SD card
@@ -176,6 +180,10 @@ trunking.
 ## Changes
 
 ### 2026-12-03
+* TGIF Nextion screen: the Last 8 Heard page's answers now reach the screen (they are written to its serial port),
+  with state and country. The detail page for one caller is now answered, and the last-call answer includes the
+  location. Tried on one Pi 4: both pages filled in, and the detail page opened from a Last 8 Heard entry and from
+  the main page.
 * TGIF Nextion screen: the "Release TG" buttons now work. Tried on one Pi 4: both buttons, each seen to take effect
   on the TGIF self-care page.
 * TGIF Nextion screen: the screen's request to restart MMDVM was being ignored; it now restarts the heartbeat, as

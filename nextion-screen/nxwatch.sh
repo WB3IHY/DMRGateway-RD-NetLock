@@ -107,7 +107,7 @@ run_listener() {
 	fi
 	opened="$port $tgif"
 	[ -n "$port" ] || say "no serial port for the screen in $INI: a stuck screen will not be freed"
-	"$DIR/nxlistener" ${port:+-s "$port"} ${USER_:+-u "$USER_"} ${tgif:+-r "$tgif"} >>"$LOG" 2>&1 &
+	"$DIR/nxlistener" -c "$LIST" ${port:+-s "$port"} ${USER_:+-u "$USER_"} ${tgif:+-r "$tgif"} >>"$LOG" 2>&1 &
 	child=$!
 }
 

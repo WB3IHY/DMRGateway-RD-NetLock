@@ -6,6 +6,9 @@
  * from what the gateway and MMDVM-Host publish (dmr-gateway/network, dmr-gateway/keyup, host/json),
  * by writing to display/nextion-in. Anything not in the table is ignored.
  *
+ * The two last-heard pages (getLH8, getLH1) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
+ * every answer sent through it. Those answers are written to the screen's serial port instead.
+ *
  * It also sends the heartbeat the screen waits for (MMDVM.status.val=24 and click S0,1);
  * without it the screen sends restartMMDVM.sh every 10 seconds. It pauses while the host is in any mode with its own page.
  *
@@ -18,7 +21,7 @@
  * The screen's "Release TG" buttons: it asks TGIF's web service to move the hotspot to talkgroup 4000, the request the
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
  *
- * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-w getlhtime delay ms]
+ * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as once the port is open]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port]
  *
@@ -61,7 +64,12 @@ static std::mutex  g_lock;
 static std::string g_network = "NA|NA|NA";   // answer to getDMRnetwork
 static std::string g_lastHeard = "";        // answer to getlhtime, empty until a call ends
 static std::string g_lastCall = "na|na|na|Heard|Data|Available|No Last";   // answer to getlhd
-static std::vector<std::string> g_heard;     // last 16 callers, newest first: "HH:MM:SS MODE CALL NAME PROV COUNTRY"
+// A caller as the last-heard pages show one
+struct Heard {
+	std::string day, clock, call, name, city, state, country, tg, loss, duration;
+};
+static std::vector<Heard> g_heard;           // last 16 callers, newest first, one entry per callsign
+static std::string g_userFile;               // RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY
 static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
 static mosquitto*  g_mosq = nullptr;
@@ -281,6 +289,7 @@ static bool lookupId(unsigned int id, std::string& call, std::string& name)
 }
 
 static std::string heardPage(unsigned int page);
+static std::string heardDetail(const std::string& call);
 
 // Which answer a command gets; false for anything not in the table
 static bool answerFor(const std::string& script, const std::string& args, std::string& out)
@@ -297,7 +306,9 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		if (page > 3U)
 			return false;
 		out = heardPage(page);
-	} else if (script == "getlhd")
+	} else if (script == "getLH1")
+		out = heardDetail(args);
+	else if (script == "getlhd")
 		out = g_lastCall;
 	else if (script == "getlhtime")
 		out = g_lastHeard.empty() ? "--:--/0.0|NA" : g_lastHeard;
@@ -446,7 +457,8 @@ static void onRequest(const unsigned char* data, int len)
 	std::string script = rest.substr(0, dot);
 	std::string args = rest.substr(dot + 3);
 	for (char c : args) {               // nothing but plain words may follow the script name
-		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-')
+		// a callsign asked about may carry a suffix: "N0CALL/P". It is only compared, never used as a path
+		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1"))
 			return;
 	}
 
@@ -467,66 +479,192 @@ static void onRequest(const unsigned char* data, int len)
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
+	if ((script == "getLH8" || script == "getLH1") && g_port >= 0) {
+		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
+		toPort("click S0,1");
+		return;
+	}
 	sendAnswer(reply);
 }
 
-// date|time|mode|call|name|city, state, country|talkgroup|packet loss|BER, the Pi-Star 4 getlhd.sh layout.
-// The Beta has no city or country, so that column says N/A (what the old script gave for an unknown call).
-static void resolveCall(const Start& st, std::string& call, std::string& name)
+// What may go inside a quoted field written to the screen: printable ASCII without the quote or our "|" separator.
+// Names and places come from a downloaded list and from the network.
+static std::string clean(const std::string& in, size_t most)
 {
-	call = st.srcInfo;
-	name.clear();
-	std::string dbCall, dbName;
-	bool known = lookupId(st.srcId, dbCall, dbName);
-	if (known)
-		name = dbName;
-	bool plain = !call.empty() && call.find_first_not_of("0123456789") == std::string::npos;
-	if (call.empty() || plain)
-		call = known ? dbCall : std::to_string(st.srcId);
+	std::string out;
+	for (unsigned char c : in) {
+		if (c == '"' || c == '|' || c == '\\' || c < 0x20U || c == 0x7FU || (c & 0xC0U) == 0x80U)
+			continue;                              // the later bytes of a UTF-8 character too
+		out += c < 0x80U ? (char)c : '?';
+		if (out.size() >= most)
+			break;
+	}
+	while (!out.empty() && out.back() == ' ')
+		out.pop_back();
+	size_t first = out.find_first_not_of(' ');
+	return first == std::string::npos ? "" : out.substr(first);
 }
 
-static std::string lastCallText(const Start& st, const json& end, const std::string& call, const std::string& name)
+struct User {
+	std::string call, name, city, state, country;
+};
+
+// Finds a caller in the user list by ID, or by callsign if the ID is 0. Read from the file each time, as lookupId does.
+static bool lookupUser(unsigned int id, const std::string& call, User& u)
+{
+	if (g_userFile.empty())
+		return false;
+	FILE* f = ::fopen(g_userFile.c_str(), "r");
+	if (f == nullptr)
+		return false;
+	std::string want = id != 0U ? std::to_string(id) + "," : "," + call + ",";
+	char line[512];
+	bool found = false;
+	while (!found && ::fgets(line, sizeof(line), f) != nullptr) {
+		if (id != 0U) {
+			if (::strncmp(line, want.c_str(), want.size()) != 0)
+				continue;
+		} else {
+			const char* comma = ::strchr(line, ',');
+			if (comma == nullptr || ::strncmp(comma, want.c_str(), want.size()) != 0)
+				continue;
+		}
+		std::vector<std::string> col(1);
+		for (const char* p = line; *p != '\0' && *p != '\r' && *p != '\n'; p++) {
+			if (*p == ',')
+				col.emplace_back();
+			else
+				col.back() += *p;
+		}
+		col.resize(7);
+		u.call    = clean(col[1], 12);
+		u.name    = clean(col[2], 16);
+		u.city    = clean(col[4], 24);
+		u.state   = clean(col[5], 20);
+		u.country = clean(col[6], 16);
+		found = true;
+	}
+	::fclose(f);
+	return found;
+}
+
+static std::string place(const std::string& city, const std::string& state, const std::string& country)
+{
+	std::string out;
+	for (const std::string* part : {&city, &state, &country}) {
+		if (part->empty())
+			continue;
+		if (!out.empty())
+			out += ", ";
+		out += *part;
+	}
+	return out.empty() ? "N/A" : out;
+}
+
+static Heard resolveCall(const Start& st)
+{
+	Heard h;
+	std::string dbCall, dbName;
+	bool known = lookupId(st.srcId, dbCall, dbName);
+	User u;
+	bool listed = st.srcId != 0U && lookupUser(st.srcId, "", u);
+	h.call = clean(st.srcInfo, 12);
+	bool plain = !h.call.empty() && h.call.find_first_not_of("0123456789") == std::string::npos;
+	if (h.call.empty() || plain) {
+		if (known)
+			h.call = clean(dbCall, 12);
+		else if (listed && !u.call.empty())
+			h.call = u.call;
+		else
+			h.call = std::to_string(st.srcId);
+	}
+	h.name = known ? clean(dbName, 16) : "";
+	if (listed) {
+		if (h.name.empty())
+			h.name = u.name;
+		h.city = u.city;
+		h.state = u.state;
+		h.country = u.country;
+	}
+	return h;
+}
+
+// Fills in when and how the call ended. Local time for both the date and the time.
+static void endCall(Heard& h, const Start& st, const json& end)
 {
 	char day[16], clock[16];
 	time_t t = ::time(nullptr);
 	::strftime(day, sizeof(day), "%Y-%m-%d", ::localtime(&t));
-	::strftime(clock, sizeof(clock), "%H:%M", ::localtime(&t));
+	::strftime(clock, sizeof(clock), "%H:%M:%S", ::localtime(&t));
+	h.day = day;
+	h.clock = clock;
+	h.tg = std::to_string(st.dstId);
 
-	char loss[16] = "N/A", ber[16] = "N/A";
+	char text[16] = "N/A";
 	if (end.contains("loss") && end["loss"].is_number())
-		::snprintf(loss, sizeof(loss), "%.0f%%", end["loss"].get<double>());
+		::snprintf(text, sizeof(text), "%.0f%%", end["loss"].get<double>());
+	h.loss = text;
+	::snprintf(text, sizeof(text), "%.1f", end.value("duration", 0.0));
+	h.duration = text;
+}
+
+// date|time|mode|call|name|city, state, country|talkgroup|packet loss, the start of both the Pi-Star 4 layouts
+static std::string callText(const Heard& h)
+{
+	return h.day + "|" + h.clock.substr(0, 5) + "|DMR|" + h.call + "|" + h.name + "|" + place(h.city, h.state, h.country) +
+		"|" + h.tg + "|" + h.loss;
+}
+
+// getlhd.sh ends with the bit error rate
+static std::string lastCallText(const Heard& h, const json& end)
+{
+	char ber[16] = "N/A";
 	if (end.contains("ber") && end["ber"].is_number())
 		::snprintf(ber, sizeof(ber), "%.1f%%", end["ber"].get<double>());
+	return callText(h) + "|" + ber;
+}
 
-	return std::string(day) + "|" + clock + "|DMR|" + call + "|" + name + "|N/A|" + std::to_string(st.dstId) + "|" + loss + "|" + ber;
+// getLH1.sh <callsign>: one caller in detail, ending with the duration. Without a callsign, the latest caller.
+static std::string heardDetail(const std::string& args)
+{
+	std::string call = clean(args, 24);
+	for (const Heard& h : g_heard)
+		if (call.empty() || h.call == call)
+			return callText(h) + "|" + h.duration;
+	if (call.empty())
+		return "na|na|na|na|No call heard yet|na|na|na|na";
+	User u;                                        // not heard here since the start: say who it is, if listed
+	if (!lookupUser(0U, call.substr(0, call.find('/')), u))
+		u = User();
+	return "na|na|na|" + call + "|" + u.name + "|" + place(u.city, u.state, u.country) + "|na|na|na";
 }
 
 // getLH8.sh <page>: four of the last 16 callers, "HH:MM:SS MODE CALL NAME STATE COUNTRY|" each, as the
-// Pi-Star 4 script printed them. A call with no name in the ID file is "NoName", the state "NA".
+// Pi-Star 4 script printed them. A call with no name is "NoName"; an unknown state or country is left out.
 static std::string heardPage(unsigned int page)
 {
 	std::string out;
 	size_t start = (size_t)page * 4U;
-	for (size_t i = start; i < start + 4U && i < g_heard.size(); i++)
-		out += g_heard[i] + "|";
+	for (size_t i = start; i < start + 4U && i < g_heard.size(); i++) {
+		const Heard& h = g_heard[i];
+		out += h.clock + " DMR " + h.call + " " + (h.name.empty() ? "NoName" : h.name) + " ";
+		for (const std::string* part : {&h.state, &h.country})
+			if (!part->empty())
+				out += *part + " ";
+		out += "|";
+	}
 	return out.empty() ? "|" : out;
 }
 
-static void addHeard(const std::string& call, const std::string& name)
+static void addHeard(const Heard& h)
 {
-	char clock[16];
-	time_t t = ::time(nullptr);
-	::strftime(clock, sizeof(clock), "%H:%M:%S", ::localtime(&t));
-	std::string entry = std::string(clock) + " DMR " + call + " " + (name.empty() ? "NoName" : name) + " NA ";
-
 	for (size_t i = 0; i < g_heard.size(); i++) {       // one entry per callsign, newest kept
-		std::string key = " DMR " + call + " ";
-		if (g_heard[i].find(key) == 8U) {
+		if (g_heard[i].call == h.call) {
 			g_heard.erase(g_heard.begin() + (long)i);
 			break;
 		}
 	}
-	g_heard.insert(g_heard.begin(), entry);
+	g_heard.insert(g_heard.begin(), h);
 	if (g_heard.size() > 16U)
 		g_heard.resize(16U);
 }
@@ -579,10 +717,10 @@ static void onHost(const std::string& payload)
 		g_lastHeard = text;
 		say("call ended: %s", text);
 		if (::strcmp(mode, "DMR") == 0 && slot >= 1 && slot <= 2 && g_start[slot].seen) {
-			std::string call, name;
-			resolveCall(g_start[slot], call, name);
-			g_lastCall = lastCallText(g_start[slot], c, call, name);
-			addHeard(call, name);
+			Heard h = resolveCall(g_start[slot]);
+			endCall(h, g_start[slot], c);
+			g_lastCall = lastCallText(h, c);
+			addHeard(h);
 			g_start[slot].seen = false;
 			say("last heard: %s", g_lastCall.c_str());
 		}
@@ -665,6 +803,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-p")) port = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-t")) g_thermal = argv[i + 1];
 		else if (!::strcmp(argv[i], "-d")) g_idFile = argv[i + 1];
+		else if (!::strcmp(argv[i], "-c")) g_userFile = argv[i + 1];
 		else if (!::strcmp(argv[i], "-w")) g_holdMs = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-s")) screen = argv[i + 1];
 		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];

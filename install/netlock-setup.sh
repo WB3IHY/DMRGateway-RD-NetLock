@@ -833,6 +833,34 @@ reinstall later, answer no." n; then
 	say "The stock gateway is back."
 }
 
+# A one-line way back here after a Pi-Star update, left in the home folder (it survives updates). It fetches the
+# current copy of this script and runs it.
+leave_updater() {
+	u="$(dirname "$HOME_DIR")/netlock-update.sh"
+	cat >"$u.new" <<EOF
+#!/bin/sh
+# Fetch the current netlock-setup.sh and run it. With no word after it: reinstall the gateway (after a Pi-Star update).
+#   sudo sh netlock-update.sh            reinstall the gateway
+#   sudo sh netlock-update.sh screen     install or update the TGIF screen support
+#   sudo sh netlock-update.sh menu       the menu
+set -u
+cd "\$(dirname "\$0")" || exit 1
+new=netlock-setup.sh.new
+if wget -q -O \$new "https://raw.githubusercontent.com/$REPO/$REF/install/netlock-setup.sh" &&
+	[ "\$(tail -n 1 \$new)" = 'main "\$@"' ] && sh -n \$new; then
+	mv \$new netlock-setup.sh || exit 1
+else
+	rm -f \$new
+	echo "ERROR: could not download the current netlock-setup.sh. Nothing was changed." >&2
+	[ ! -f netlock-setup.sh ] || echo "To use the copy already here instead: sudo sh netlock-setup.sh \${1:-reinstall}" >&2
+	exit 1
+fi
+exec sh netlock-setup.sh "\${1:-reinstall}"
+EOF
+	chmod 755 "$u.new" && mv "$u.new" "$u" || { say "Could not write $u"; return 0; }
+	say "After a Pi-Star update, reinstall with:  sudo sh $u"
+}
+
 task() {
 	case "$1" in
 		install)
@@ -885,6 +913,9 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 		clone)
 			clone_card
 			;;
+	esac
+	case "$1" in        # reached only when the task succeeded
+		install|rebuild|reinstall|screen) leave_updater ;;
 	esac
 }
 

@@ -81,7 +81,12 @@ The gateway must already be running, so DMR has to be set to go through it on th
 does not stay running, the previous one is put back, and its messages are saved in
 `/home/pi-star/netlock/last-failure.log`.
 
-**After a Pi-Star update** the stock gateway is back: choose Reinstall. The script only replaces stock version
+**After a Pi-Star update** the stock gateway is back: choose Reinstall. Once the script has installed anything, one
+command does it, fetching the current script first:
+
+       sudo sh netlock-update.sh
+
+(`sudo sh netlock-update.sh screen` updates the screen support, `menu` opens the menu.) The script only replaces stock version
 `20261028`; with any other it changes nothing.
 
 ## TGIF Nextion screen
@@ -188,6 +193,7 @@ trunking.
   Pi-Star ran after an update (2026.12.04.2) skipped the port and switched the display program off.
 * Screen support: requests are accepted whatever folder they name, including misspelled ones, with a leading space or
   a doubled `sudo`.
+* The installer leaves `netlock-update.sh` in the home folder: one command to reinstall after an update.
 
 ### 2026-12-03
 * TGIF Nextion screen: the Last 8 Heard page's answers now reach the screen (they are written to its serial port),

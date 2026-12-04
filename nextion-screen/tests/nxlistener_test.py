@@ -156,6 +156,12 @@ def stuck_screen(binary, tmp):
         check('no answer: asked once', written(5), RESUME)
         idle_page()
         check('and a later normal page is read as normal', written(2.5), b'')
+        asks('getLH8.sh 0')
+        check("Last 8 Heard holds MMDVM-Display off: the answer goes to the screen's port", written(0.5), b'result05.txt="|"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getLH1.sh')
+        check('and so does the detail page', written(0.5), b'result05.txt="na|na|na|na|No call heard yet|na|na|na|na"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getDMRnetwork.sh')
+        check('other answers do not', written(0.5), b'')
     finally:
         proc.terminate()
         proc.wait(10)
@@ -264,7 +270,12 @@ def main(binary):
     with open(tmp + '/ids', 'w') as f:
         f.write('1000002\tN0BBB\tPat\n1000001\tN0AAA\tSam\n1000003\tN0CALL\tNobody\n')
     log = open(tmp + '/log', 'w')
-    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids'], stdout=log, stderr=subprocess.STDOUT)
+    with open(tmp + '/users', 'wb') as f:
+        f.write(b'RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\r\n'
+                b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
+                b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
+                b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
+    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -321,7 +332,7 @@ def main(binary):
         pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2756,"duration":1.08,"rssi":{"ave":-53,"max":-47,"min":-90},"slot":2}}')
         time.sleep(0.5)
         a = answers(1, 'getlhd.sh')
-        check('getlhd after an RF call', bool(a) and re.fullmatch(r'result01\.txt="\d{4}-\d\d-\d\d\|\d\d:\d\d\|DMR\|N0AAA\|Sam\|N/A\|14000215\|N/A\|0\.3%"', a[0]) is not None, True)
+        check('getlhd after an RF call', bool(a) and re.fullmatch(r'result01\.txt="\d{4}-\d\d-\d\d\|\d\d:\d\d\|DMR\|N0AAA\|Sam\|Leeds, New Mexico, USA\|14000215\|N/A\|0\.3%"', a[0]) is not None, True)
         pub.publish('host/json', '{"DMR":{"action":"start","dst_id":14009990,"group":"yes","slot":2,"source":"network","src_id":9990,"src_info":"9990"}}')
         pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":10.2,"loss":1.6,"slot":2}}')
         time.sleep(0.5)
@@ -339,7 +350,7 @@ def main(binary):
         # the last-8 pages: four callers each, newest first, one entry per callsign
         a = answers(2, 'getLH8.sh 0')
         check('getLH8 page 0: newest first, one entry per call', len(a) == 1 and re.fullmatch(
-            r'result02\.txt="\d\d:\d\d:\d\d DMR N0CALL Nobody NA \|\d\d:\d\d:\d\d DMR 9990 NoName NA \|\d\d:\d\d:\d\d DMR N0AAA Sam NA \|"', a[0]) is not None, True)
+            r'result02\.txt="\d\d:\d\d:\d\d DMR N0CALL Nobody \|\d\d:\d\d:\d\d DMR 9990 NoName \|\d\d:\d\d:\d\d DMR N0AAA Sam New Mexico USA \|"', a[0]) is not None, True)
         for i, call in enumerate(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9']):
             pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":2,"source":"network","src_id":%d,"src_info":"%s"}}' % (100 + i, call))
             pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":1.0,"loss":0.0,"slot":2}}')
@@ -354,8 +365,21 @@ def main(binary):
         pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":35.7,"loss":0.0,"slot":2}}')
         time.sleep(0.5)
         a = answers(1, 'getlhd.sh')
-        check('a call joined part-way (late_entry) is recorded', bool(a) and '|DMR|KD8UJS||N/A|14030093|0%|0.0%' in a[0], True)
+        check('a call joined part-way (late_entry) is recorded', bool(a) and '|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|0.0%' in a[0], True)
         check('and it heads the last-8 list', answers(2, 'getLH8.sh 0')[0].split('"')[1].split()[2], 'KD8UJS')
+
+        def detail(args):
+            got = answers(1, 'getLH1.sh' + args)
+            return re.sub(r'\d{4}-\d\d-\d\d\|\d\d:\d\d', 'WHEN', got[0]) if got else None
+
+        kd = 'result01.txt="WHEN|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|35.7"'
+        check('getLH1: a caller heard, in detail with the duration', detail(' KD8UJS'), kd)
+        check('getLH1: trailing spaces are trimmed', detail(' KD8UJS   '), kd)
+        check('getLH1 without a callsign: the latest caller', detail(''), kd)
+        check('getLH1: an RF call has no loss', detail(' N0AAA'), 'result01.txt="WHEN|DMR|N0AAA|Sam|Leeds, New Mexico, USA|14000215|N/A|1.1"')
+        check('getLH1: not heard, found in the list by the part before "/"', detail(' N0ZZZ/Joe'), 'result01.txt="na|na|na|N0ZZZ/Joe|Jos?|Can|na|na|na"')
+        check('getLH1: unknown callsign', detail(' X9XXX'), 'result01.txt="na|na|na|X9XXX||N/A|na|na|na"')
+        check('no answer: "/" outside getLH1, or shell characters in it', answers(2, 'getLH8.sh /0') + answers(1, 'getLH1.sh A;reboot') + answers(1, 'getLH1.sh $(id)'), [])
         pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14009050,"group":"yes","slot":2,"source":"network","src_id":3101210,"src_info":"W4END"}}')
         pub.publish('host/json', '{"DMR":{"action":"lost","ber":0.0,"duration":11.46,"loss":12.6,"slot":2}}')
         time.sleep(0.5)

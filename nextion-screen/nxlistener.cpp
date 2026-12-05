@@ -4,12 +4,13 @@
  * The screen's button presses and page changes arrive on display/nextion-out as the old Pi-Star 4
  * script commands. This program never runs them. It looks the command up in a short table and answers
  * from what the gateway and MMDVM-Host publish (dmr-gateway/network, dmr-gateway/keyup, host/json),
- * by writing to display/nextion-in. Anything not in the table is ignored.
+ * by writing to display/nextion-in. Anything not in the table is ignored, and its script name logged, never its
+ * arguments: they can hold passwords.
  *
  * Only the script's name is looked up. Screen files differ in the folder they name and carry slips such as a doubled
  * "sudo" or a leading space, so those are accepted, and each unusual form is logged once.
  *
- * The two last-heard pages (getLH8, getLH1) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
+ * The two last-heard pages (getLH8, getLH1) and the Colors page (getallmodecolors) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
  * every answer sent through it. Those answers are written to the screen's serial port instead.
  *
  * The serial port is open only while something is being written to it. Pi-Star's hardware scan, which also runs on the
@@ -27,8 +28,8 @@
  * The screen's "Release TG" buttons: it asks TGIF's web service to move the hotspot to talkgroup 4000, the request the
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
  *
- * Page colors: getcolorset is answered from TGIF's ColorThemes.ini, read at each request. Without the file the answer
- * is empty and the screen keeps its own colors.
+ * Page colors: getcolorset and getallmodecolors are answered from TGIF's ColorThemes.ini, read at each request.
+ * Without the file the answers are empty and the screen keeps its own colors.
  *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
@@ -334,6 +335,21 @@ static std::string iniValue(FILE* f, const std::string& section, const char* key
 	return "";
 }
 
+// The pages ColorThemes.ini has a section for, in the order getallmodecolors lists them. The Colors page fills its six
+// boxes, MMDVM to D-Star, from the second to the seventh pair (seen 2026-12-05), so M17, which has no box, goes first.
+// The Pi-Star 4 script listed it last, which put each box one mode out.
+static const char* COLOR_PAGES[] = {"M17", "MMDVM", "DMR", "YSF", "NXDN", "P25", "D-Star"};
+
+static FILE* openThemes()
+{
+	for (const std::string& path : g_themes) {
+		FILE* f = ::fopen(path.c_str(), "r");
+		if (f != nullptr)
+			return f;
+	}
+	return nullptr;
+}
+
 // A theme number, split flag or RGB565 color: anything else is left out of the answer
 static std::string number(const std::string& value)
 {
@@ -357,10 +373,7 @@ static std::string colorSet(const std::string& args)
 		word.erase(word.begin());
 	word.resize(2);
 
-	FILE* f = nullptr;
-	for (const std::string& path : g_themes)
-		if ((f = ::fopen(path.c_str(), "r")) != nullptr)
-			break;
+	FILE* f = openThemes();
 	if (f == nullptr)
 		return "||NA||||";                           // the screen keeps its own colors
 
@@ -368,7 +381,7 @@ static std::string colorSet(const std::string& args)
 	if (word[1].empty())
 		theme = number(word[0]);
 	else
-		for (const char* page : {"MMDVM", "DMR", "YSF", "P25", "NXDN", "D-Star", "M17"})
+		for (const char* page : COLOR_PAGES)
 			if (word[1] == page) {
 				theme = number(iniValue(f, page, "Theme"));
 				split = number(iniValue(f, page, "Split"));
@@ -377,6 +390,26 @@ static std::string colorSet(const std::string& args)
 	for (const char* key : {"CB1", "CT1", "CB2", "CT2"})
 		out += "|" + (theme.empty() ? "" : number(iniValue(f, "Theme" + theme, key)));
 	::fclose(f);
+	return out;
+}
+
+// getallmodecolors: theme|split for each page. Without the file every field is empty.
+static std::string allModeColors()
+{
+	FILE* f = openThemes();
+	std::string out;
+	bool first = true;
+	for (const char* page : COLOR_PAGES) {
+		std::string theme, split;
+		if (f != nullptr) {
+			theme = number(iniValue(f, page, "Theme"));
+			split = number(iniValue(f, page, "Split"));
+		}
+		out += (first ? "" : "|") + theme + "|" + split;
+		first = false;
+	}
+	if (f != nullptr)
+		::fclose(f);
 	return out;
 }
 
@@ -393,6 +426,8 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = g_network;
 	else if (script == "getcolorset")
 		out = colorSet(args);
+	else if (script == "getallmodecolors")
+		out = allModeColors();
 	else if (script == "getLH8") {
 		unsigned int page = 0;
 		if (!args.empty() && args.find_first_not_of(' ') != std::string::npos)
@@ -582,8 +617,16 @@ static void onRequest(const unsigned char* data, int len)
 {
 	if (len < 3 || (data[0] != 0xF1 && data[0] != 0xF0))
 		return;
-	if (onButton(std::string((const char*)data + 1, (size_t)len - 1)) || data[0] != 0xF1)
-		return;                         // nothing else without a reply is ours
+	std::string button((const char*)data + 1, (size_t)len - 1);
+	if (onButton(button))
+		return;
+	Command unwanted;                   // a script that wants no reply and that we do nothing for: say so
+	if (parseCommand(button, unwanted)) {
+		say("ignored: %s (no answer expected)", unwanted.script.c_str());
+		return;
+	}
+	if (data[0] != 0xF1)
+		return;
 
 	unsigned int number = data[1];
 	Command parsed;
@@ -593,8 +636,10 @@ static void onRequest(const unsigned char* data, int len)
 	const std::string& args = parsed.args;
 	for (char c : args) {               // nothing but plain words may follow the script name
 		// a callsign asked about may carry a suffix: "N0CALL/P". It is only compared, never used as a path
-		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1"))
+		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1")) {
+			say("ignored: %s (arguments not understood)", script.c_str());
 			return;
+		}
 	}
 
 	noteForm(parsed);
@@ -615,7 +660,7 @@ static void onRequest(const unsigned char* data, int len)
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
-	if ((script == "getLH8" || script == "getLH1") && !g_screen.empty()) {
+	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors") && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
 		return;

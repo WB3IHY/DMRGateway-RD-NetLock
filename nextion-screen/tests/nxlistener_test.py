@@ -162,6 +162,10 @@ def stuck_screen(binary, tmp):
         check('and so does the detail page', written(0.5), b'result05.txt="na|na|na|na|No call heard yet|na|na|na|na"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getallmodecolors.sh')
         check('and the Colors page', written(0.5), b'result05.txt="|||||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getcolorset.sh 0')
+        check('and one color set, as Colors 2 asks', written(0.5), b'result05.txt="||NA||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getcolorset.sh 0 MMDVM ')
+        check("but not a page's own colors", written(0.5), b'')
         asks('getDMRnetwork.sh')
         check('other answers do not', written(0.5), b'')
 
@@ -483,12 +487,13 @@ def main(binary):
                 ('an unknown page', ' 4 Theme4', '||NA||||'),
                 ('no argument', '', '||NA||||')]:
             check('colors: ' + label, colors(args), want)
-        def modes():
-            got = answers(1, 'getallmodecolors.sh')
+        def modes(slot):
+            got = answers(slot, 'getallmodecolors.sh')
             return got[0].split('"')[1] if got else None
-        check('all mode colors: theme and split per page', modes(), '||4|1|5|0|99|1|||8|1|1|')
+        check('all mode colors, Colors 2: theme and split per page', modes(3), '4|1|5|0|99|1|||8|1|1|||')
+        check('all mode colors, Colors 1 (result01): M17 first', modes(1), '||4|1|5|0|99|1|||8|1|1|')
         os.remove(tmp + '/themes')
-        check('all mode colors: no file, every field empty', modes(), '|' * 13)
+        check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
         check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
 
         mode('DMR')

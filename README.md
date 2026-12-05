@@ -76,7 +76,8 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 |---|---|---|
 | Install | `sudo sh netlock-setup.sh install` | ask, build, install |
 | Change settings | `sudo sh netlock-setup.sh settings` | ask, and change only the settings: no compiling |
-| Reinstall | `sudo sh netlock-setup.sh reinstall` | install again, settings kept; builds only if something changed |
+| Update | `sudo sh netlock-setup.sh update` | after a Pi-Star update: bring up to date what is installed (gateway, screen or both); adds nothing |
+| | `sudo sh netlock-setup.sh reinstall` | install the gateway again, settings kept; builds only if something changed |
 | Restore | `sudo sh netlock-setup.sh restore` | put Pi-Star's own gateway back |
 | Help | | how the modes and dialing work |
 | TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove`, `colors-on`, `colors-off` |
@@ -91,13 +92,15 @@ The gateway must already be running, so DMR has to be set to go through it on th
 does not stay running, the previous one is put back, and its messages are saved in
 `/home/pi-star/netlock/last-failure.log`.
 
-**After a Pi-Star update** the stock gateway is back: choose Reinstall. Once the script has installed anything, one
-command does it, fetching the current script first:
+**After a Pi-Star update** the stock gateway is back: choose Update. Once the script has installed anything, one
+command opens the menu, fetching the current script first:
 
        sudo sh netlock-update.sh
 
-(`sudo sh netlock-update.sh screen` updates the screen support, `menu` opens the menu.) The script only replaces stock version
-`20261028`; with any other it changes nothing.
+Everything is in that menu, including the screen and its page colors. Update reinstalls only what you had: a hotspot
+with just the screen support does not get the gateway, and one put back to stock with Restore stays stock. Any
+command above also works after `netlock-update.sh`. The script only replaces stock version `20261028`; with any other
+it changes nothing.
 
 ## TGIF Nextion screen
 
@@ -204,6 +207,8 @@ trunking.
 ## Changes
 
 ### 2026-12-04
+* `netlock-update.sh` now opens the menu; menu item 3 (Update) brings up to date only what is installed. Before,
+  running it with no word installed the gateway even on a hotspot that only had the screen support.
 * Screen support: the screen's request for page colors is answered, and `colors-on` / `colors-off` switch TGIF's
   themes. Tested with a simulated screen.
 * New gateway setting `NetDropID`, and `block-9998` / `allow-9998` (menu item 8) to stop TGIF's announcements. Tried on one Pi 4: a real
@@ -245,7 +250,7 @@ trunking.
 * The main network accepts its own prefix for private calls. 7 digit mode numbers are limited to 1-6.
 * Restore keeps your current settings unless you ask for the old ones.
 
-**Upgrading from the earlier version:** download the script again, choose **Reinstall** (it builds the new
+**Upgrading from the earlier version:** download the script again, choose **Update** (it builds the new
 gateway), then **Change settings** to write the new rules.
 
 ---

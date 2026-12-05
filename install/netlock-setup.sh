@@ -16,6 +16,8 @@
 #   settings   ask the questions, change only settings
 #   rebuild    build and install, keep the settings
 #   reinstall  the same, but use the gateway built last time if nothing changed
+#   update     after a Pi-Star update: bring up to date whatever of ours is here
+#              (gateway, screen support or both), adding nothing
 #   restore    put the stock gateway back
 #   block-9998, allow-9998
 #              stop, or let through, TGIF's announcements (calls from the networks from ID 9998)
@@ -773,6 +775,7 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 		die "the new gateway was not installed."
 	fi
 
+	echo ours >"$HOME_DIR/gateway"
 	say ""
 	failed=0
 	for n in $(networks "$INI"); do
@@ -806,7 +809,7 @@ Put ours back first:  sudo sh netlock-setup.sh reinstall" ;;
 	configure "$INI" "$HOSTINI" "$WORK/new.ini"
 	if grep -q '^RawMode=1' "$WORK/new.ini" && ! grep -q "$RAWMARK" "$BIN"; then
 		die "the installed gateway is an earlier build without raw mode, so nothing was
-changed. Choose Reinstall first, then come back."
+changed. Choose Update first, then come back."
 	fi
 	if cmp -s "$INI" "$WORK/new.ini"; then
 		say ""
@@ -850,7 +853,7 @@ Put ours back first:  sudo sh netlock-setup.sh reinstall" ;;
 	esac
 	[ -f "$INI" ] || die "$INI is missing: set up DMR on the dashboard first"
 	grep -q "$DROPMARK" "$BIN" || die "the installed gateway is an earlier build that cannot block talkgroups, so
-nothing was changed. Choose Reinstall first, then come back."
+nothing was changed. Choose Update first, then come back."
 	if [ "$1" = block ]; then
 		! is_blocked "$INI" || { say "$ANNOUNCE is already blocked: nothing to change."; return 0; }
 		what="Block TGIF's announcements (calls from ID $ANNOUNCE, or to TG $ANNOUNCE, coming from
@@ -884,6 +887,7 @@ This undoes changes made since, including on the dashboard. If you plan to
 reinstall later, answer no." n; then
 		put_file "$before" "$INI" 644
 	fi
+	echo stock >"$HOME_DIR/gateway"
 	restart_gateway || die "the stock gateway is in place but did not start: reboot the hotspot"
 	say "The stock gateway is back."
 }
@@ -894,12 +898,9 @@ leave_updater() {
 	u="$(dirname "$HOME_DIR")/netlock-update.sh"
 	cat >"$u.new" <<EOF
 #!/bin/sh
-# Fetch the current netlock-setup.sh and run it. With no word after it: reinstall the gateway (after a Pi-Star update).
-#   sudo sh netlock-update.sh            reinstall the gateway
-#   sudo sh netlock-update.sh screen     install or update the TGIF screen support
-#   sudo sh netlock-update.sh block-9998 stop TGIF announcements (allow-9998 to hear them)
-#   sudo sh netlock-update.sh colors-on  TGIF's page colors on the screen (colors-off to stop)
-#   sudo sh netlock-update.sh menu       the menu
+# Fetch the current netlock-setup.sh and run it. With no word after it: the menu, which has everything.
+#   sudo sh netlock-update.sh            the menu
+#   sudo sh netlock-update.sh update     after a Pi-Star update: bring up to date what is installed
 set -u
 cd "\$(dirname "\$0")" || exit 1
 new=netlock-setup.sh.new
@@ -909,13 +910,72 @@ if wget -q -O \$new "https://raw.githubusercontent.com/$REPO/$REF/install/netloc
 else
 	rm -f \$new
 	echo "ERROR: could not download the current netlock-setup.sh. Nothing was changed." >&2
-	[ ! -f netlock-setup.sh ] || echo "To use the copy already here instead: sudo sh netlock-setup.sh \${1:-reinstall}" >&2
+	[ ! -f netlock-setup.sh ] || echo "To use the copy already here instead: sudo sh netlock-setup.sh \${1:-menu}" >&2
 	exit 1
 fi
-exec sh netlock-setup.sh "\${1:-reinstall}"
+exec sh netlock-setup.sh "\${1:-menu}"
 EOF
 	chmod 755 "$u.new" && mv "$u.new" "$u" || { say "Could not write $u"; return 0; }
-	say "After a Pi-Star update, reinstall with:  sudo sh $u"
+	say "For the menu, and after a Pi-Star update (choose Update):  sudo sh $u"
+}
+
+# Whether our gateway was ever installed here.
+ever_gateway() {
+	case "$(version_of "$BIN")" in *-RD) return 0 ;; esac
+	[ -f "$HOME_DIR/gateway" ] || [ -f "$HOME_DIR/built.stamp" ]
+}
+
+# Whether this hotspot is meant to run it: installed, and not put back to stock with Restore since. Installs made
+# before that was noted are known by their saved build.
+wants_gateway() {
+	case "$(version_of "$BIN")" in *-RD) return 0 ;; esac
+	if [ -f "$HOME_DIR/gateway" ]; then
+		grep -qx ours "$HOME_DIR/gateway"
+	else
+		[ -f "$HOME_DIR/built.stamp" ]
+	fi
+}
+
+reinstall_gateway() {
+	preflight
+	fetch_source
+	why=$(reuse_problem)
+	if [ -z "$why" ]; then
+		say "Nothing has changed: using the gateway built last time."
+		need_listener
+	else
+		say "Building again because $why."
+		build
+	fi
+	install_and_check ""
+}
+
+# After a Pi-Star update: bring up to date what is here, and add nothing.
+update_installed() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	gw="" sc="" list=""
+	if wants_gateway; then
+		gw=1
+		list="
+- NetLock's gateway, with your settings kept. The hotspot drops briefly."
+	fi
+	if [ -f "$SCREEN_DIR/nxscreen.sh" ]; then
+		sc=1
+		list="$list
+- TGIF Nextion screen support, with your colors left as they are."
+	fi
+	[ -n "$list" ] || die "neither NetLock's gateway nor the screen support is installed here, so there is
+nothing to update and nothing was changed. Use Install for the gateway, or the
+TGIF Nextion screen menu for the screen."
+	ui_yesno "Update?" "This brings up to date:
+$list
+
+Nothing else is added. Update now?" y || stop
+	[ -z "$gw" ] || reinstall_gateway
+	if [ -n "$sc" ]; then
+		screen_preflight
+		screen_build
+	fi
 }
 
 task() {
@@ -943,17 +1003,15 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 			install_and_check ""
 			;;
 		reinstall)
-			preflight
-			fetch_source
-			why=$(reuse_problem)
-			if [ -z "$why" ]; then
-				say "Nothing has changed: using the gateway built last time."
-				need_listener
-			else
-				say "Building again because $why."
-				build
-			fi
-			install_and_check ""
+			# an updater from an earlier release asks for this when run without a word, screen only hotspots too
+			ever_gateway || die "NetLock's gateway has never been installed here, so nothing was changed.
+For the menu:            sudo sh netlock-update.sh menu
+To update the screen:    sudo sh netlock-update.sh screen
+To install the gateway:  sudo sh netlock-update.sh install"
+			reinstall_gateway
+			;;
+		update)
+			update_installed
 			;;
 		restore)
 			restore
@@ -986,7 +1044,7 @@ Build and install now? The hotspot drops briefly at the end." y || stop
 			;;
 	esac
 	case "$1" in        # reached only when the task succeeded
-		install|rebuild|reinstall|screen) leave_updater ;;
+		install|rebuild|reinstall|update|screen) leave_updater ;;
 	esac
 }
 
@@ -1024,6 +1082,10 @@ It starts by itself after a reboot or a Pi-Star update (within 15 minutes of the
 update).$note
 
 Install now?" y || stop
+	screen_build
+}
+
+screen_build() {
 	fetch_source
 	[ -f "$WORK/src/nextion-screen/Makefile" ] || die "the download has no screen support in it"
 	say ""
@@ -1105,18 +1167,20 @@ changed. Install or update it first:  sudo sh netlock-setup.sh screen"
 	say "Each page takes them when next shown."
 }
 
+colors_are_on() { [ -f "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini" ]; }
+
 screen_menu() {
 	pick=1
 	while :; do
 		if [ -f "$SCREEN_DIR/nxscreen.sh" ]; then now="Screen support is installed."; else now="Screen support is not installed."; fi
+		if colors_are_on; then colors="TGIF page colors are on: turn off"; else colors="TGIF page colors are off: turn on"; fi
 		pick=$(ui_menu "TGIF Nextion screen" "$now" "$pick" \
-			1 "Install or update" 2 "Status: is it running" 3 "Remove" 4 "TGIF page colors: on or off" \
-			B "Back") || return 0
+			1 "Install or update" 2 "Status: is it running" 3 "Remove" 4 "$colors" B "Back") || return 0
 		case "$pick" in
 			1) what=screen ;;
 			2) what=screen-status ;;
 			3) what=screen-remove ;;
-			4) if [ -f "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini" ]; then what=colors-off; else what=colors-on; fi ;;
+			4) if colors_are_on; then what=colors-off; else what=colors-on; fi ;;
 			*) return 0 ;;
 		esac
 		run_task "$what"
@@ -1159,6 +1223,12 @@ Everything on it will be erased. You are asked to confirm on the next screen." 1
 
 # One line about what is installed now.
 status() {
+	gateway_line
+	[ -f "$SCREEN_DIR/nxscreen.sh" ] || return 0
+	if colors_are_on; then echo "Screen support installed, TGIF page colors on"; else echo "Screen support installed"; fi
+}
+
+gateway_line() {
 	case "$(version_of "$BIN")" in
 		"") echo "Installed: no gateway found" ; return ;;
 		*-RD) which="NetLock gateway" ;;
@@ -1193,22 +1263,24 @@ setup_screens() {
 menu() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
 	setup_screens
+	# an updater left by an earlier release reinstalls the gateway when run without a word: replace it
+	[ ! -f "$(dirname "$HOME_DIR")/netlock-update.sh" ] || leave_updater 2>/dev/null
 	choice=1
 	while :; do
 		choice=$(ui_menu "Main menu" "$(status)" "$choice" \
 			1 "Install: first time setup, step by step" \
 			2 "Change settings: mode, numbers, starting network" \
-			3 "Reinstall: after a Pi-Star update, settings kept" \
+			3 "Update: after a Pi-Star update, put back what you had" \
 			4 "Restore: put Pi-Star's own gateway back" \
 			5 "Help: how the modes and dialing work" \
-			6 "TGIF Nextion screen: install, status, remove" \
+			6 "TGIF Nextion screen: install, colors, status, remove" \
 			7 "Back up SD card: copy it to a card in a USB reader" \
 			8 "TGIF announcements (9998): block or allow" \
 			Q "Quit") || return 0
 		case "$choice" in
 			1) what=install ;;
 			2) what=settings ;;
-			3) what=reinstall ;;
+			3) what=update ;;
 			4) what=restore ;;
 			5) ( help_menu ) || true; continue ;;
 			6) screen_menu; [ -z "$QUIT" ] || return 0; continue ;;
@@ -1257,13 +1329,13 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
-		install|settings|rebuild|reinstall|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998)
+		install|settings|rebuild|reinstall|update|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
-			die "unknown command: $1 (use install, settings, rebuild, reinstall, restore, screen,
+			die "unknown command: $1 (use install, settings, rebuild, reinstall, update, restore, screen,
 screen-status, screen-remove, colors-on, colors-off, clone, block-9998, allow-9998 or config)"
 			;;
 	esac

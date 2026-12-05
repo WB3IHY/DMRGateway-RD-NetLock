@@ -128,8 +128,11 @@ with or without the gateway above; the screen's top line (network name) needs th
   4000, the request the old Pi-Star 4 script sent. It needs an enabled DMR network with `Address=tgif.network` in the
   gateway settings; only that network's ID is read from them. The request, with that ID, goes unencrypted.
 * The Last 8 Heard and last-heard detail pages are filled from the calls heard since the listener started (the last
-  16 DMR callers), with location from the downloaded list. These pages hold off the display program, so the listener
+  16 DMR callers), with location from the downloaded list. These pages hold off the display program, as the Colors page appears to, so the
+  listener
   writes their answers to the screen's serial port; they need the same serial port as above.
+* A screen command the listener does not support is named in `/var/log/nextion-screen.log` as `ignored:`, without
+  its arguments, which can hold passwords.
 * Page colors: TGIF's themes are off until you ask for them, and the screen shows its own colors.
   `sudo sh netlock-update.sh colors-on` (or the screen menu) downloads `ColorThemes.ini` from TGIF's
   `NX4832K035-P5` repository into `/home/pi-star/TGIFSpot`; `colors-off` sets it aside. The listener reads it each
@@ -205,6 +208,12 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-05
+* Screen support: a button that expects no answer and is not supported is now named in the log, and so is a request
+  whose arguments are not understood. Arguments are not logged.
+* Screen support: the request for all pages' theme and split settings (`getallmodecolors`) is answered, so the
+  Colors 1 page shows each mode's theme and split. Tried on one Pi 4: all six boxes matched the color file.
 
 ### 2026-12-04
 * `netlock-update.sh` now opens the menu; menu item 3 (Update) brings up to date only what is installed. Before,

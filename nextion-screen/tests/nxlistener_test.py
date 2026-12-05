@@ -160,6 +160,8 @@ def stuck_screen(binary, tmp):
         check("Last 8 Heard holds MMDVM-Display off: the answer goes to the screen's port", written(0.5), b'result05.txt="|"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getLH1.sh')
         check('and so does the detail page', written(0.5), b'result05.txt="na|na|na|na|No call heard yet|na|na|na|na"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getallmodecolors.sh')
+        check('and the Colors page', written(0.5), b'result05.txt="|||||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getDMRnetwork.sh')
         check('other answers do not', written(0.5), b'')
 
@@ -434,6 +436,22 @@ def main(binary):
                 ('shell characters in the folder', b'sudo /x;reboot/getDMRnetwork.sh'),
                 ('.sh followed by more', b'sudo /x/getDMRnetwork.shx')]:
             check('not accepted: ' + label, raw(text), [])
+        # what is not supported is named in the log, without its arguments
+        screen.read(0.3)
+        for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/savewifiprofile.sh 1 HomeNet s3cretpw 90',
+                     b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi.sh  ',     # as recorded 2026-12-01
+                     b'\xf1 /home/pi-star/TGIFSpot/setsystem.sh s3cretpw',
+                     request(2, 'savewifistr.sh s3cretpw;x'),
+                     b'\xf0sudo mount -o remount,rw /'):
+            pub.publish('display/nextion-out', sent)
+        check('unsupported commands: nothing sent to the screen',
+              [p for t_, p in screen.read(1.5) if p.startswith(b'result')], [])
+        log.flush()
+        said = open(tmp + '/log', errors='replace').read()
+        for line in ('ignored: savewifiprofile (no answer expected)', 'ignored: setwifi (no answer expected)',
+                     'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
+            check('log: ' + line, line in said, True)
+        check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
         def beats(seconds):
             return sum(1 for t, p in screen.read(seconds) if p == b'MMDVM.status.val=24')
 
@@ -465,7 +483,12 @@ def main(binary):
                 ('an unknown page', ' 4 Theme4', '||NA||||'),
                 ('no argument', '', '||NA||||')]:
             check('colors: ' + label, colors(args), want)
+        def modes():
+            got = answers(1, 'getallmodecolors.sh')
+            return got[0].split('"')[1] if got else None
+        check('all mode colors: theme and split per page', modes(), '||4|1|5|0|99|1|||8|1|1|')
         os.remove(tmp + '/themes')
+        check('all mode colors: no file, every field empty', modes(), '|' * 13)
         check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
 
         mode('DMR')

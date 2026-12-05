@@ -78,7 +78,7 @@ check('the help menu goes back', status == 0 and 'BACK' in ''.join(screens), ''.
 status, screens, new = drive('status() { echo "Installed: test"; }; id() { echo 0; }; setup_screens() { :; }; '
                              'menu; echo LEFT', [b'q', ENTER])
 check('the main menu shows and Quit leaves', status == 0 and 'LEFT' in ''.join(screens) and
-      'Reinstall' in ''.join(screens), ''.join(screens)[-600:])
+      'Update: after' in ''.join(screens), ''.join(screens)[-600:])
 
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

@@ -58,7 +58,8 @@ check('install: builds and runs the screen installer', rc == 0 and 'make\n' in d
 check('install: compiler removed again', 'apk del .netlock-build' in did, did)
 check('install: build folder tidied', not os.path.exists(d + '/home/screen-build'))
 up = d + '/netlock-update.sh'
-check('install: leaves the updater, and says how to use it', os.path.exists(up) and 'netlock-update.sh' in err, err)
+check('install: leaves the updater, and says how to use it', os.path.exists(up) and 'netlock-update.sh' in err and
+      'choose Update' in err, err)
 
 
 def update(args, served):
@@ -76,7 +77,7 @@ def update(args, served):
 
 FAKE = '#!/bin/sh\nmain() { echo "ran $1"; }\nmain "$@"\n'
 p = update([], FAKE)
-check('updater: fetches and reinstalls', p.returncode == 0 and p.stdout == 'ran reinstall\n', p.stdout + p.stderr)
+check('updater: with no word, fetches and opens the menu', p.returncode == 0 and p.stdout == 'ran menu\n', p.stdout + p.stderr)
 check('updater: fetches from the published branch', open(d + '/url').read().strip() ==
       'https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock/network-lock/install/netlock-setup.sh', open(d + '/url').read())
 p = update(['screen'], FAKE)
@@ -84,7 +85,7 @@ check('updater: passes the word given', p.stdout == 'ran screen\n', p.stdout + p
 for label, served in (('no network', None), ('cut-off download', FAKE[:25]), ('a web error page', '<html>no</html>\n')):
     p = update([], served)
     check('updater, %s: says so, runs nothing, keeps the old copy' % label, p.returncode == 1 and p.stdout == '' and
-          'Nothing was changed' in p.stderr and 'sh netlock-setup.sh reinstall' in p.stderr and
+          'Nothing was changed' in p.stderr and 'sh netlock-setup.sh menu' in p.stderr and
           open(d + '/netlock-setup.sh').read() == FAKE and not os.path.exists(d + '/netlock-setup.sh.new'), p.stdout + p.stderr)
 check('install: gateway present, no warning', 'will not show the' not in err, err)
 rc, err, did = run(d, 'main screen-remove', 'y\n')
@@ -178,6 +179,67 @@ rc, err, did = colors(d, 'off')
 check('colors off twice: nothing to change', rc == 0 and 'not on' in err, err)
 rc, err, did = colors(d, 'on', None)
 check('colors back on: the same file, no download', rc == 0 and read(themes) == 'my own' and 'wget' not in did, err + did)
+
+# Update and reinstall never put our gateway on a hotspot that did not have it
+GATEWAY = 'reinstall_gateway() { echo gateway >>"$T/did"; }; preflight() { :; }\n'
+
+
+def hotspot(version='20261028', screen=False, **files):
+    d = setup(version=version)
+    os.makedirs(d + '/home')
+    if screen:
+        os.makedirs(d + '/screen')
+        open(d + '/screen/nxscreen.sh', 'w').write(NXSCREEN)
+    for name, text in files.items():
+        open(d + '/home/' + name.replace('_', '.'), 'w').write(text)
+    return d
+
+
+def did_what(did):
+    return ('gateway\n' in did, 'nxscreen install' in did)
+
+
+for label, kw, want in (
+        ('screen only', dict(screen=True), (False, True)),
+        ('screen only, after a screen build left files', dict(screen=True, build_log=''), (False, True)),
+        ('gateway only, after a Pi-Star update', dict(gateway='ours\n'), (True, False)),
+        ('gateway from an earlier release', dict(built_stamp='x'), (True, False)),
+        ('both', dict(screen=True, gateway='ours\n'), (True, True)),
+        ('gateway running', dict(version='20261028-RD'), (True, False)),
+        ('gateway put back to stock, screen kept', dict(screen=True, gateway='stock\n', built_stamp='x'), (False, True))):
+    d = hotspot(**kw)
+    rc, err, did = run(d, GATEWAY + 'main update', 'y\n')
+    check('update, %s' % label, rc == 0 and did_what(did) == want, (rc, err, did))
+    check('update, %s: says first what it will do' % label,
+          ("NetLock's gateway" in err.split('Update now?')[0], 'screen support' in err.split('Update now?')[0]) == want, err)
+d = hotspot(screen=True, gateway='ours\n')
+rc, err, did = run(d, GATEWAY + 'main update', 'n\n')
+check('update: "no" changes nothing', rc != 0 and did == '', err + did)
+d = hotspot()
+rc, err, did = run(d, GATEWAY + 'main update', 'y\n')
+check('update with nothing installed: says so', rc != 0 and 'nothing was changed' in err and did == '', err + did)
+d = hotspot(screen=True)
+rc, err, did = run(d, GATEWAY + 'main reinstall')
+check('reinstall on a screen-only hotspot (an earlier updater): refused', rc != 0 and 'never been installed' in err and
+      'update.sh screen' in err and did == '', err + did)
+for label, kw in (('after Restore', dict(gateway='stock\n')), ('after an update', dict(built_stamp='x'))):
+    d = hotspot(**kw)
+    rc, err, did = run(d, GATEWAY + 'main reinstall')
+    check('reinstall asked for %s: done' % label, rc == 0 and 'gateway' in did, err + did)
+d = hotspot(screen=True)
+open(d + '/netlock-update.sh', 'w').write('exec sh netlock-setup.sh "${1:-reinstall}"\n')
+rc, err, did = run(d, GATEWAY + 'main menu', 'Q\n')
+check('menu: an earlier updater is replaced', '${1:-menu}' in open(d + '/netlock-update.sh').read(), err)
+check('menu: shows the screen support', 'Screen support installed' in err, err)
+d = hotspot(screen=True)
+rc, err, did = run(d, GATEWAY + 'main menu', '3\ny\n\nQ\n')
+check('menu, Update on a screen-only hotspot: the screen alone', rc == 0 and did_what(did) == (False, True), err + did)
+with open(d + '/screen/nxlistener', 'w') as f:
+    f.write('Screen colors from')
+open(d + '/served', 'w', newline='').write(THEMES)
+rc, err, did = run(d, WGET + 'main menu', '6\n4\n\nB\nQ\n')
+check('menu: colors turned on without typing a command', os.path.exists(d + '/TGIFSpot/ColorThemes.ini') and
+      'turn on' in err and 'turn off' in err, err + did)
 
 # the SD card copy
 TOOL = '''[ "$1" = --list ] && { cat "$T/disks"; exit 0; }

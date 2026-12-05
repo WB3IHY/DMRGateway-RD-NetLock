@@ -1105,6 +1105,7 @@ screen_build() {
 Full log: $HOME_DIR/screen-build.log"; }
 	sh "$HOME_DIR/screen-build/nxscreen.sh" install "$HOME_DIR/screen-build" || die "screen support was not installed."
 	rm -rf "$HOME_DIR/screen-build"
+	if colors_are_on; then colors_writable "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini"; fi
 	say "Checking that it runs..."
 	sleep 20
 	if pidof nxlistener >/dev/null; then
@@ -1144,7 +1145,7 @@ screen_colors() {
 	[ -f "$SCREEN_DIR/nxlistener" ] && grep -q "$COLORMARK" "$SCREEN_DIR/nxlistener" ||
 		die "the screen support installed here is missing or too old for colors, so nothing was
 changed. Install or update it first:  sudo sh netlock-setup.sh screen"
-	[ ! -f "$file" ] || { say "The colors are already on ($file)."; return 0; }
+	[ ! -f "$file" ] || { colors_writable "$file"; say "The colors are already on ($file)."; return 0; }
 	if [ ! -f "$file.off" ]; then
 		say "Downloading TGIF's color themes..."
 		wget -q -O "$WORK/themes.ini" "$THEMES_URL" &&
@@ -1164,7 +1165,14 @@ changed. Install or update it first:  sudo sh netlock-setup.sh screen"
 			chown "$(stat -c %u:%g "$dir")" "$file.new" && mv "$file.new" "$file" || die "could not write $file"
 		say "Colors on. TGIF's themes are in $file"
 	fi
+	colors_writable "$file"
 	say "Each page takes them when next shown."
+}
+
+# The listener runs as nobody; its group may write the color file, so the screen's color save buttons work.
+colors_writable() {
+	[ ! -L "$1" ] && chgrp 65534 "$1" && chmod 664 "$1" ||
+		say "Could not change $1: the screen's color save buttons will not work."
 }
 
 colors_are_on() { [ -f "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini" ]; }

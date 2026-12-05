@@ -136,8 +136,11 @@ with or without the gateway above; the screen's top line (network name) needs th
 * Page colors: TGIF's themes are off until you ask for them, and the screen shows its own colors.
   `sudo sh netlock-update.sh colors-on` (or the screen menu) downloads `ColorThemes.ini` from TGIF's
   `NX4832K035-P5` repository into `/home/pi-star/TGIFSpot`; `colors-off` sets it aside. The listener reads it each
-  time a page asks, and a file already there is never overwritten, so you can edit it. Changing themes from the
-  screen is not supported yet.
+  time a page asks, and a file already there is never overwritten, so you can edit it.
+* With the colors on, the Colors 2 page's **Save Modes** (each mode's theme and split) and **SAVE** (the four colors
+  of the set shown) write to that file; only values on lines already there change. To allow it, the installer lets
+  the listener's user (`nobody`) write the file. Other save buttons are not supported. If you replace the file
+  and saving stops, run `colors-on` again to restore that permission.
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
@@ -216,6 +219,8 @@ trunking.
   Colors pages show each mode's theme and split. Colors 1 reads the list shifted by one and is allowed for; its six
   boxes matched the color file on one Pi 4.
 * Screen support: Colors 2's request for one color set is written to the screen's serial port.
+* Screen support: Colors 2's Save Modes and SAVE buttons now write the color file. Checked on one Pi 4: a Split
+  setting and one color were saved and read back by the page.
 
 ### 2026-12-04
 * `netlock-update.sh` now opens the menu; menu item 3 (Update) brings up to date only what is installed. Before,

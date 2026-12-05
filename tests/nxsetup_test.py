@@ -20,6 +20,7 @@ version_of() { cat "$T/version"; }
 apk() { echo "apk $*" >>"$T/did"; }
 make() { echo make >>"$T/did"; [ ! -f "$T/nobuild" ] && : >nxlistener; }
 pidof() { [ -f "$T/screen/nxscreen.sh" ] && echo 42; }
+chgrp() { echo "chgrp $1 $2" >>"$T/did"; }
 '''
 # stands in for nxscreen.sh: notes how it was called, and "installs" itself
 NXSCREEN = '''echo "nxscreen $1 $2" >>"$T/did"
@@ -168,7 +169,8 @@ for label, served in (('no download', None), ('a download that is not the file',
 rc, err, did = colors(d, 'on')
 check('colors on: the file is fetched from TGIF', rc == 0 and read(themes) == THEMES and
       'TGIF-Network/NX4832K035-P5/master/ColorThemes.ini' in did, err + did)
-check('colors on: everyone may read it', os.stat(themes).st_mode & 0o777 == 0o644, oct(os.stat(themes).st_mode))
+check('colors on: everyone may read it, the listener\'s group may write it',
+      os.stat(themes).st_mode & 0o777 == 0o664 and 'chgrp 65534 ' + themes in did, (oct(os.stat(themes).st_mode), did))
 with open(themes, 'w') as f:
     f.write('my own')
 rc, err, did = colors(d, 'on')
@@ -179,6 +181,17 @@ rc, err, did = colors(d, 'off')
 check('colors off twice: nothing to change', rc == 0 and 'not on' in err, err)
 rc, err, did = colors(d, 'on', None)
 check('colors back on: the same file, no download', rc == 0 and read(themes) == 'my own' and 'wget' not in did, err + did)
+
+# Installing over colors that are already on: the file must end up writable for the listener
+with open(themes, 'w') as f:
+    f.write('my own')
+os.chmod(themes, 0o644)
+if os.path.exists(d + '/did'):
+    os.remove(d + '/did')
+rc, err, did = run(d, 'main screen', 'y\n')
+check('screen update with colors on: the listener\'s group may write the file, its text untouched',
+      rc == 0 and os.stat(themes).st_mode & 0o777 == 0o664 and 'chgrp 65534 ' + themes in did and read(themes) == 'my own',
+      (rc, oct(os.stat(themes).st_mode), err, did))
 
 # Update and reinstall never put our gateway on a hotspot that did not have it
 GATEWAY = 'reinstall_gateway() { echo gateway >>"$T/did"; }; preflight() { :; }\n'

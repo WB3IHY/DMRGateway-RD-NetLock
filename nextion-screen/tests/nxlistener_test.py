@@ -492,7 +492,51 @@ def main(binary):
             return got[0].split('"')[1] if got else None
         check('all mode colors, Colors 2: theme and split per page', modes(3), '4|1|5|0|99|1|||8|1|1|||')
         check('all mode colors, Colors 1 (result01): M17 first', modes(1), '||4|1|5|0|99|1|||8|1|1|')
+        # the Colors 2 save buttons, as recorded 2026-12-05
+        def themes():
+            with open(tmp + '/themes', 'rb') as f:
+                return f.read()
+        def saves(message):
+            screen.read(0.2)
+            pub.publish('display/nextion-out', message)
+            back = [p for t_, p in screen.read(0.8) if p.startswith(b'result')]
+            return back
+        base = (b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 4 \r\nSplit=1\r\n\t\r\n[YSF]\r\nTheme=4\r\nSplit=1\r\n'
+                b'[NXDN]\r\nTheme=4\r\nSplit=1\r\n[P25]\r\nTheme=5\r\nSplit=1\r\n[D-Star]\r\nTheme=1\r\nSplit=1\r\n'
+                b'[M17]\r\nTheme=2\r\nSplit=1\r\n#####\r\n[Theme0]\r\nColor=Original\r\nCB1=2047\r\nCT1=0\r\nCB2=0\r\nCT2=2047\r\n'
+                b'[Theme1]\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0')
+        with open(tmp + '/themes', 'wb') as f:
+            f.write(base)
+        folder = b'sudo /usr/local/etc/Nextion_Support/'
+        check('save modes: nothing sent back', saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2'), [])
+        check('save modes: the same themes leave the file alone', themes(), base)
+        saves(b'\xf0' + folder + b'setmodesplit.sh 1 0 1 1 1 1 1')
+        want = base.replace(b' Theme = 4 \r\nSplit=1', b' Theme = 4 \r\nSplit=0')
+        check('save splits: only the DMR split changes', themes(), want)
+        saves(b'\xf0' + folder + b'setmodeset.sh 0 12 4 4 5 1 3')
+        want = (want.replace(b'[MMDVM]\r\nTheme=4', b'[MMDVM]\r\nTheme=0').replace(b' Theme = 4 ', b' Theme = 12 ')
+                .replace(b'[M17]\r\nTheme=2', b'[M17]\r\nTheme=3'))
+        check('save modes: themes of three pages, longer and shorter', themes(), want)
+        saves(b'\xf1' + folder + b'setcolorset.sh 0 34580 0 0 2047')
+        want = want.replace(b'CB1=2047\r\nCT1=0', b'CB1=34580\r\nCT1=0')
+        check('save a color set, as the screen sends it', themes(), want)
+        saves(b'\xf1' + folder + b'setcolorset.sh 1 7 8 9 10')
+        want = want.replace(b'CB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0', b'CB1=7\r\nCT1=8\r\nCB2=9\r\nCT2=10')
+        check('save a color set: the last line has no line end', themes(), want)
+        check('the saved set is what is read back', colors(' 0'), '0||NA|34580|0|0|2047')
+        for label, sent in [('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
+                            ('not a split', b'setmodesplit.sh 1 2 1 1 1 1 1'), ('not a color', b'setcolorset.sh 0 70000 0 0 0'),
+                            ('not a number', b'setcolorset.sh 0 1;reboot 0 0 0'), ('no arguments', b'setcolorset.sh '),
+                            ('a set the file lacks', b'setcolorset.sh 9 1 2 3 4')]:
+            saves(b'\xf1' + folder + sent)
+            check('not saved: ' + label, themes(), want)
+        log.flush()
+        said = open(tmp + '/log', errors='replace').read()
+        check('log: saved, refused and missing lines', [s in said for s in ('setcolorset: saved', 'setmodeset: nothing to change',
+              'ignored: setmodeset (arguments not understood)', 'setcolorset: 4 of 4 values have no line')], [True] * 4)
         os.remove(tmp + '/themes')
+        saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2')
+        check('save without a color file: none is made', os.path.exists(tmp + '/themes'), False)
         check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
         check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
 

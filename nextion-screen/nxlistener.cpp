@@ -29,6 +29,7 @@
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
  *
  * Page colors: getcolorset and getallmodecolors are answered from TGIF's ColorThemes.ini, read at each request.
+ * The Colors 2 save buttons (setmodeset, setmodesplit, setcolorset) change values on existing lines of that file.
  * Without the file the answers are empty and the screen keeps its own colors.
  *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
@@ -420,6 +421,126 @@ static std::string lastPairFirst(const std::string& list)
 	return list.substr(at + 1) + "|" + list.substr(0, at);
 }
 
+// One value to put on an existing "key=" line of [section]
+struct Setting {
+	std::string section, key, value;
+};
+
+// Replaces that line's value and leaves everything else as it is. False if the section has no such line.
+static bool setValue(std::string& text, const Setting& s)
+{
+	std::string header = "[" + s.section + "]";
+	bool inside = false;
+	for (size_t start = 0; start < text.size();) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(start, end - start);
+		size_t p = line.find_first_not_of(" \t");
+		if (p != std::string::npos && line[p] == '[')
+			inside = line.compare(p, header.size(), header) == 0;
+		else if (p != std::string::npos && inside && line.compare(p, s.key.size(), s.key) == 0) {
+			size_t eq = line.find_first_not_of(" \t", p + s.key.size());
+			if (eq != std::string::npos && line[eq] == '=') {
+				size_t from = line.find_first_not_of(" \t", eq + 1);
+				if (from == std::string::npos || line[from] == '\r')
+					from = eq + 1;
+				size_t to = line.find_last_not_of(" \t\r");
+				to = to == std::string::npos || to < from ? from : to + 1;
+				text.replace(start + from, to - from, s.value);
+				return true;
+			}
+		}
+		start = end + 1;
+	}
+	return false;
+}
+
+// Writes the settings into the color file that is there; one is never made. The file is rewritten in place because the
+// folder is not ours to write in. The installer gives our group write access to the file.
+static void saveColors(const std::string& script, const std::vector<Setting>& settings)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	std::string path;
+	for (const std::string& p : g_themes)
+		if (::access(p.c_str(), F_OK) == 0) {
+			path = p;
+			break;
+		}
+	if (path.empty()) {
+		say("%s: not saved, there is no color file", script.c_str());
+		return;
+	}
+	int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		say("%s: not saved, cannot write %s (%s)", script.c_str(), path.c_str(), ::strerror(errno));
+		return;
+	}
+	std::string text;
+	char buf[4096];
+	ssize_t n;
+	while ((n = ::read(fd, buf, sizeof(buf))) > 0 && text.size() <= 65536U)
+		text.append(buf, (size_t)n);
+	if (n != 0) {
+		say("%s: not saved, %s could not be read or is too large", script.c_str(), path.c_str());
+		::close(fd);
+		return;
+	}
+	std::string changed = text;
+	unsigned int missing = 0;
+	for (const Setting& s : settings)
+		if (!setValue(changed, s))
+			missing++;
+	bool ok = true;
+	if (changed != text)
+		ok = ::pwrite(fd, changed.data(), changed.size(), 0) == (ssize_t)changed.size() &&
+			::ftruncate(fd, (off_t)changed.size()) == 0 && ::fsync(fd) == 0;
+	int error = errno;
+	if (::close(fd) != 0 && ok) {
+		ok = false;
+		error = errno;
+	}
+	if (!ok)
+		say("%s: writing %s failed (%s)", script.c_str(), path.c_str(), ::strerror(error));
+	else if (missing > 0U)
+		say("%s: %u of %u values have no line in %s and were not saved", script.c_str(), missing, (unsigned int)settings.size(), path.c_str());
+	else
+		say("%s: %s", script.c_str(), changed != text ? "saved" : "nothing to change");
+}
+
+// The Colors 2 page's save buttons, as recorded 2026-12-05:
+//   setmodeset <theme> x7, setmodesplit <0|1> x7   (Save Modes; the pages in COLOR_PAGES order)
+//   setcolorset <set> <CB1> <CT1> <CB2> <CT2>      (SAVE)
+static void saveRequest(const std::string& script, const std::string& args)
+{
+	std::vector<std::string> word;
+	for (size_t at = args.find_first_not_of(' '); at != std::string::npos; at = args.find_first_not_of(' ', at)) {
+		size_t end = args.find(' ', at);
+		word.push_back(args.substr(at, end == std::string::npos ? end : end - at));
+		at = end;
+		if (at == std::string::npos)
+			break;
+	}
+	bool set = script == "setcolorset";
+	bool ok = word.size() == (set ? 5U : 7U);
+	for (const std::string& w : word)
+		ok = ok && !number(w).empty() && (script != "setmodesplit" || w == "0" || w == "1");
+	if (!ok) {
+		say("ignored: %s (arguments not understood)", script.c_str());
+		return;
+	}
+	std::vector<Setting> settings;
+	if (set) {
+		static const char* KEYS[] = {"CB1", "CT1", "CB2", "CT2"};
+		for (size_t i = 0; i < 4U; i++)
+			settings.push_back(Setting{"Theme" + word[0], KEYS[i], word[i + 1U]});
+	} else {
+		for (size_t i = 0; i < 7U; i++)
+			settings.push_back(Setting{COLOR_PAGES[i], script == "setmodeset" ? "Theme" : "Split", word[i]});
+	}
+	saveColors(script, settings);
+}
+
 static std::string heardPage(unsigned int page);
 static std::string heardDetail(const std::string& call);
 
@@ -588,6 +709,11 @@ static bool onButton(const std::string& command)
 	if (c.script == "restartMMDVM" && c.args.empty()) {
 		noteForm(c);
 		g_callPage = false;
+		return true;
+	}
+	if (c.script == "setcolorset" || c.script == "setmodeset" || c.script == "setmodesplit") {
+		noteForm(c);
+		saveRequest(c.script, c.args);
 		return true;
 	}
 	return false;

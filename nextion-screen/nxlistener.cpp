@@ -10,7 +10,7 @@
  * Only the script's name is looked up. Screen files differ in the folder they name and carry slips such as a doubled
  * "sudo" or a leading space, so those are accepted, and each unusual form is logged once.
  *
- * The two last-heard pages (getLH8, getLH1) and the Colors page (getallmodecolors) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
+ * The two last-heard pages (getLH8, getLH1) and the Colors pages (getallmodecolors, getcolorset with a set number) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
  * every answer sent through it. Those answers are written to the screen's serial port instead.
  *
  * The serial port is open only while something is being written to it. Pi-Star's hardware scan, which also runs on the
@@ -335,10 +335,8 @@ static std::string iniValue(FILE* f, const std::string& section, const char* key
 	return "";
 }
 
-// The pages ColorThemes.ini has a section for, in the order getallmodecolors lists them. The Colors page fills its six
-// boxes, MMDVM to D-Star, from the second to the seventh pair (seen 2026-12-05), so M17, which has no box, goes first.
-// The Pi-Star 4 script listed it last, which put each box one mode out.
-static const char* COLOR_PAGES[] = {"M17", "MMDVM", "DMR", "YSF", "NXDN", "P25", "D-Star"};
+// The pages ColorThemes.ini has a section for, in the order getallmodecolors lists them
+static const char* COLOR_PAGES[] = {"MMDVM", "DMR", "YSF", "NXDN", "P25", "D-Star", "M17"};
 
 static FILE* openThemes()
 {
@@ -411,6 +409,15 @@ static std::string allModeColors()
 	if (f != nullptr)
 		::fclose(f);
 	return out;
+}
+
+// The Colors 1 page, which asks in result01, fills its six boxes, MMDVM to D-Star, from the second to the seventh pair
+// (seen 2026-12-05), so for it the last pair, M17, which has no box there, goes first. Colors 2 reads the list as it is.
+static std::string lastPairFirst(const std::string& list)
+{
+	size_t at = list.rfind('|');
+	at = list.rfind('|', at - 1);
+	return list.substr(at + 1) + "|" + list.substr(0, at);
 }
 
 static std::string heardPage(unsigned int page);
@@ -649,6 +656,13 @@ static void onRequest(const unsigned char* data, int len)
 		return;
 	}
 
+	// getcolorset with a set number alone is the Colors 2 page asking; with a page name, that page
+	size_t word = args.find_first_not_of(' ');
+	bool oneColorSet = script == "getcolorset" && word != std::string::npos && args.find(' ', word) == std::string::npos;
+
+	if (script == "getallmodecolors" && number == 1U)
+		value = lastPairFirst(value);
+
 	char field[24];
 	::snprintf(field, sizeof(field), "result%02u.txt", number);
 	if (script == "getlhtime")
@@ -660,7 +674,7 @@ static void onRequest(const unsigned char* data, int len)
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
-	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors") && !g_screen.empty()) {
+	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || oneColorSet) && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
 		return;

@@ -128,7 +128,7 @@ with or without the gateway above; the screen's top line (network name) needs th
   4000, the request the old Pi-Star 4 script sent. It needs an enabled DMR network with `Address=tgif.network` in the
   gateway settings; only that network's ID is read from them. The request, with that ID, goes unencrypted.
 * The Last 8 Heard and last-heard detail pages are filled from the calls heard since the listener started (the last
-  16 DMR callers), with location from the downloaded list. These pages hold off the display program, as the Colors page appears to, so the
+  16 DMR callers), with location from the downloaded list. These pages hold off the display program, as the Colors pages appear to, so the
   listener
   writes their answers to the screen's serial port; they need the same serial port as above.
 * A screen command the listener does not support is named in `/var/log/nextion-screen.log` as `ignored:`, without
@@ -213,7 +213,9 @@ trunking.
 * Screen support: a button that expects no answer and is not supported is now named in the log, and so is a request
   whose arguments are not understood. Arguments are not logged.
 * Screen support: the request for all pages' theme and split settings (`getallmodecolors`) is answered, so the
-  Colors 1 page shows each mode's theme and split. Tried on one Pi 4: all six boxes matched the color file.
+  Colors pages show each mode's theme and split. Colors 1 reads the list shifted by one and is allowed for; its six
+  boxes matched the color file on one Pi 4.
+* Screen support: Colors 2's request for one color set is written to the screen's serial port.
 
 ### 2026-12-04
 * `netlock-update.sh` now opens the menu; menu item 3 (Update) brings up to date only what is installed. Before,

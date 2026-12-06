@@ -141,6 +141,10 @@ with or without the gateway above; the screen's top line (network name) needs th
   of the set shown) write to that file; only values on lines already there change. To allow it, the installer lets
   the listener's user (`nobody`) write the file. Other save buttons are not supported. If you replace the file
   and saving stops, run `colors-on` again to restore that permission.
+* The Modes page shows which modes are on: the listener answers its two requests (which modes are enabled, and the
+  hang times) from `/etc/mmdvmhost/MMDVM-Host.ini`, read each time. The page holds off the display program, so the
+  answers go to the screen's serial port, as above. Its **Apply Mode** button is not supported yet: the listener
+  logs `ignored:` and changes nothing.
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
@@ -211,6 +215,11 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-06
+* Screen support: the Modes page is filled in (which modes are enabled, and the hang times), read from
+  `MMDVM-Host.ini`. Checked on the Pi-Star 5 Beta test Pi: DMR on, the rest off, as in the file. Apply Mode is not
+  supported yet. The listener tests can run on another broker port (`NXTEST_PORT`) when a broker is already on 1883.
 
 ### 2026-12-05
 * Screen support: a button that expects no answer and is not supported is now named in the log, and so is a request

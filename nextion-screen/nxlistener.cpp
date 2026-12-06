@@ -10,7 +10,7 @@
  * Only the script's name is looked up. Screen files differ in the folder they name and carry slips such as a doubled
  * "sudo" or a leading space, so those are accepted, and each unusual form is logged once.
  *
- * The two last-heard pages (getLH8, getLH1) and the Colors pages (getallmodecolors, getcolorset with a set number) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
+ * The two last-heard pages (getLH8, getLH1), the Colors pages (getallmodecolors, getcolorset with a set number) and the Modes page (getallmodes, getallmodehang; hold seen 2026-12-06) keep the screen on "hold" for as long as they are up, so MMDVM-Display drops
  * every answer sent through it. Those answers are written to the screen's serial port instead.
  *
  * The serial port is open only while something is being written to it. Pi-Star's hardware scan, which also runs on the
@@ -32,7 +32,10 @@
  * The Colors 2 save buttons (setmodeset, setmodesplit, setcolorset) change values on existing lines of that file.
  * Without the file the answers are empty and the screen keeps its own colors.
  *
- * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-c user list with locations] [-w getlhtime delay ms]
+ * The Modes page: getallmodes (Enable of 7 modes) and getallmodehang (ModeHang of 12 sections) are answered from MMDVM-Host.ini
+ * (-H), read at each request. Apply Mode (setallmode) is not handled yet.
+ *
+ * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-H MMDVM-Host.ini] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port] [-T color themes file]
  *
@@ -87,6 +90,7 @@ static std::string g_userFile;               // RADIO_ID,CALLSIGN,FIRST_NAME,LAS
 static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
 // ColorThemes.ini, the first that opens. /home survives Pi-Star updates; /etc is where Pi-Star 4 kept it.
+static std::string g_hostIni = "/etc/mmdvmhost/MMDVM-Host.ini";   // where the Pi-Star 5 Beta keeps the mode settings (Pi-Star 4: /etc/mmdvmhost)
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
 static mosquitto*  g_mosq = nullptr;
 static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
@@ -412,6 +416,39 @@ static std::string allModeColors()
 	return out;
 }
 
+// getallmodes: Enable of DMR, D-Star, System Fusion, P25, NXDN, POCSAG and M17 from MMDVM-Host.ini, 0 or 1 each, empty for a mode
+// the file has no section for (as the Pi-Star 4 script printed it)
+static std::string allModes()
+{
+	FILE* f = ::fopen(g_hostIni.c_str(), "r");
+	std::string out;
+	bool first = true;
+	for (const char* mode : {"DMR", "D-Star", "System Fusion", "P25", "NXDN", "POCSAG", "M17"}) {
+		std::string value = f == nullptr ? "" : iniValue(f, mode, "Enable");
+		out += (first ? "" : "|") + (value == "0" || value == "1" ? value : "");
+		first = false;
+	}
+	if (f != nullptr)
+		::fclose(f);
+	return out;
+}
+
+// getallmodehang: ModeHang of each mode and its network section, in the order of the Pi-Star 4 script, empty where the file has none
+static std::string allModeHang()
+{
+	FILE* f = ::fopen(g_hostIni.c_str(), "r");
+	std::string out;
+	bool first = true;
+	for (const char* mode : {"D-Star", "D-Star Network", "DMR", "DMR Network", "System Fusion", "System Fusion Network", "P25", "P25 Network",
+				 "NXDN", "NXDN Network", "M17", "M17 Network"}) {
+		out += (first ? "" : "|") + (f == nullptr ? "" : number(iniValue(f, mode, "ModeHang")));
+		first = false;
+	}
+	if (f != nullptr)
+		::fclose(f);
+	return out;
+}
+
 // The Colors 1 page, which asks in result01, fills its six boxes, MMDVM to D-Star, from the second to the seventh pair
 // (seen 2026-12-05), so for it the last pair, M17, which has no box there, goes first. Colors 2 reads the list as it is.
 static std::string lastPairFirst(const std::string& list)
@@ -556,6 +593,10 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = colorSet(args);
 	else if (script == "getallmodecolors")
 		out = allModeColors();
+	else if (script == "getallmodes")
+		out = allModes();
+	else if (script == "getallmodehang")
+		out = allModeHang();
 	else if (script == "getLH8") {
 		unsigned int page = 0;
 		if (!args.empty() && args.find_first_not_of(' ') != std::string::npos)
@@ -800,7 +841,7 @@ static void onRequest(const unsigned char* data, int len)
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
-	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || oneColorSet) && !g_screen.empty()) {
+	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || script == "getallmodes" || script == "getallmodehang" || oneColorSet) && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
 		return;
@@ -1131,6 +1172,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-r")) g_tgifId = argv[i + 1];
 		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
 		else if (!::strcmp(argv[i], "-T")) g_themes = {argv[i + 1]};
+		else if (!::strcmp(argv[i], "-H")) g_hostIni = argv[i + 1];
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)

@@ -7,6 +7,10 @@ From src/DMRGateway/nextion-screen, in the build root with no outside network:
 import os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 
+# A broker already on 1883 (the system's mosquitto service) is left alone: NXTEST_PORT=18830 runs the tests on another port.
+PORT = int(os.environ.get('NXTEST_PORT', '1883'))
+
+
 def text(s):
     return struct.pack('>H', len(s)) + (s if isinstance(s, bytes) else s.encode())
 
@@ -22,7 +26,7 @@ def packet(kind, body):
 
 class Client:
     def __init__(self, name):
-        self.s = socket.create_connection(('127.0.0.1', 1883), 10)
+        self.s = socket.create_connection(('127.0.0.1', PORT), 10)
         self.s.sendall(packet(0x10, text('MQTT') + bytes([4, 2]) + struct.pack('>H', 0) + text(name)))
         self.buf = b''
 
@@ -86,7 +90,7 @@ def stuck_screen(binary, tmp):
     port = tmp + '/port'
     open(port, 'wb').close()
     out = open(tmp + '/rec.log', 'w')
-    proc = subprocess.Popen([binary, '-i', '1', '-s', port], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port], stdout=out, stderr=subprocess.STDOUT)
     host = Client('rechost')
     time.sleep(1.5)
 
@@ -121,7 +125,7 @@ def stuck_screen(binary, tmp):
         check('normal idle page: nothing written to the screen', written(2.5), b'')
         time.sleep(1.5); hold(); asks('gettemp.sh')
         check('a stray resume later on: nothing', written(2.5), b'')
-        idle_page(resumes=False, script='getallmodes.sh')
+        idle_page(resumes=False, script='getcrossmodes.sh')
         check("another page's hold (no getlhtime): nothing", written(2.5), b'')
         mode('DMR'); mode('idle'); time.sleep(4); hold(); asks('getlhtime.sh')
         check('a hold long after the idle page appeared: nothing', written(2.5), b'')
@@ -162,6 +166,10 @@ def stuck_screen(binary, tmp):
         check('and so does the detail page', written(0.5), b'result05.txt="na|na|na|na|No call heard yet|na|na|na|na"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getallmodecolors.sh')
         check('and the Colors page', written(0.5), b'result05.txt="|||||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getallmodes.sh ')
+        check('and the Modes page', written(0.5), b'result05.txt="||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getallmodehang.sh ')
+        check('and its hang times', written(0.5), b'result05.txt="|||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getcolorset.sh 0')
         check('and one color set, as Colors 2 asks', written(0.5), b'result05.txt="||NA||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getcolorset.sh 0 MMDVM ')
@@ -227,7 +235,7 @@ def release_tg(binary, tmp):
     screen.subscribe('display/nextion-in')
     screen.read(0.5)
     out = open(tmp + '/tg.log', 'w')
-    proc = subprocess.Popen([binary, '-i', '1', '-r', '1234567', '-A', server], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-r', '1234567', '-A', server], stdout=out, stderr=subprocess.STDOUT)
 
     def press(message, wait=1.0):
         del asked[:]
@@ -260,7 +268,7 @@ def release_tg(binary, tmp):
         silent.clear()
         proc.terminate()
         proc.wait(10)
-        proc = subprocess.Popen([binary, '-i', '1'], stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1'], stdout=out, stderr=subprocess.STDOUT)
         time.sleep(2)
         check('no TGIF network: nothing sent', press(b'\xf1' + RELEASE + b' 1 4000'), [])
         bad = subprocess.run([binary, '-r', '12/34'], capture_output=True, timeout=10)
@@ -280,7 +288,7 @@ def release_tg(binary, tmp):
 def main(binary):
     tmp = tempfile.mkdtemp()
     with open(tmp + '/mosquitto.conf', 'w') as f:
-        f.write('user root\nlistener 1883 127.0.0.1\nallow_anonymous true\n')
+        f.write('user root\nlistener %d 127.0.0.1\nallow_anonymous true\n' % PORT)
     broker = subprocess.Popen(['mosquitto', '-c', tmp + '/mosquitto.conf'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(8)
     with open(tmp + '/temp', 'w') as f:
@@ -300,7 +308,7 @@ def main(binary):
                 b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
-    proc = subprocess.Popen([binary, '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes'], stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -540,6 +548,21 @@ def main(binary):
         check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
         check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
 
+        # the Modes page: MMDVM-Host.ini is read at each request
+        def one(slot, script):
+            got = answers(slot, script)
+            return got[0].split('"')[1] if got else None
+        check('modes: no file, every field empty', (one(1, 'getallmodes.sh '), one(2, 'getallmodehang.sh ')), ('|' * 6, '|' * 11))
+        with open(tmp + '/host.ini', 'wb') as f:
+            f.write(b'[General]\nEnable=1\n[DMR]\nEnable=1\nModeHang=10\n[D-Star]\nEnable = 0\n[System Fusion]\nEnable=2\n'
+                    b'[P25]\nEnable=0\nModeHang=5\n[POCSAG]\nEnable=0\n[DMR Network]\nEnable=1\nModeHang=10\n'
+                    b'[NXDN Network]\nModeHang=abc\n[M17 Network]\nModeHang=7\n')
+        check('modes: Enable of seven modes, 0 or 1, empty otherwise', one(1, 'getallmodes.sh '), '1|0||0||0|')
+        check('modes: ModeHang of twelve sections, numbers only', one(2, 'getallmodehang.sh '), '||10|10|||5|||||7')
+        check('modes: asked from the Hang page too (no trailing space)', one(1, 'getallmodes.sh'), '1|0||0||0|')
+        os.remove(tmp + '/host.ini')
+        check('modes: the file gone again', one(1, 'getallmodes.sh '), '|' * 6)
+
         mode('DMR')
         check('no heartbeat while the host is in DMR mode', beats(3.0), 0)
         check('requests are still answered then', len(answers(9, 'getDMRnetwork.sh')), 1)
@@ -557,7 +580,7 @@ def main(binary):
         mode('YSF')
         pub.publish('display/nextion-out', b'\xf1 /home/pi-star/Scripts/restartMMDVM.sh')    # as the screen sends it
         check('restartMMDVM from the screen brings the heartbeat back', beats(3.0) >= 2, True)
-        second = subprocess.run([binary], capture_output=True, timeout=10)
+        second = subprocess.run([binary, '-p', str(PORT)], capture_output=True, timeout=10)
         check('a second copy refuses to start', (second.returncode, b'already running' in second.stderr), (3, True))
         check('the first copy keeps running', proc.poll(), None)
         pub.publish('display/nextion-out', b'reboot')

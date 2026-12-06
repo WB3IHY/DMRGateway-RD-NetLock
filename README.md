@@ -145,6 +145,12 @@ with or without the gateway above; the screen's top line (network name) needs th
   hang times) from `/etc/mmdvmhost/MMDVM-Host.ini`, read each time. The page holds off the display program, so the
   answers go to the screen's serial port, as above. Its **Apply Mode** button is not supported yet: the listener
   logs `ignored:` and changes nothing.
+* Auxiliary Menu pages: DMRGateway (which gateway networks are on, their names and the host's address), System
+  Parameters (offsets, frequencies, DMR ID, callsign, versions), Nextion Parameters (brightness), Profiles (the current
+  settings, with the DMR network password the host file holds, if any) and OS / Pi-Star Info are filled in from the
+  settings files, the programs' `-v` output and the OS files. Their save and load buttons are not supported yet. The
+  listener's log never records the Profiles or System Parameters answers, since they can hold a password, a callsign
+  and an ID.
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
@@ -220,6 +226,9 @@ trunking.
 * Screen support: the Modes page is filled in (which modes are enabled, and the hang times), read from
   `MMDVM-Host.ini`. Checked on the Pi-Star 5 Beta test Pi: DMR on, the rest off, as in the file. Apply Mode is not
   supported yet. The listener tests can run on another broker port (`NXTEST_PORT`) when a broker is already on 1883.
+* Screen support: the Auxiliary Menu pages DMRGateway, System Parameters, Nextion Parameters, Profiles and OS / Pi-Star
+  Info are filled in (`getgate`, `getsystem`, `getversions`, `getnextion`, `getpiprofile`, `getinfo`). On the Pi-Star 5
+  Beta the RX and TX frequencies are read from `[Modem]`, where that host file keeps them. Checked on the test Pi.
 
 ### 2026-12-05
 * Screen support: a button that expects no answer and is not supported is now named in the log, and so is a request

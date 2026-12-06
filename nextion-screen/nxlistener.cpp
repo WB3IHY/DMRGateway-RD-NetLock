@@ -35,6 +35,11 @@
  * The Modes page: getallmodes (Enable of 7 modes) and getallmodehang (ModeHang of 12 sections) are answered from MMDVM-Host.ini
  * (-H), read at each request. Apply Mode (setallmode) is not handled yet.
  *
+ * The Auxiliary Menu pages (2026-12-06): getgate (DMRGateway page), getsystem and getversions (System Parameters),
+ * getnextion (Nextion Parameters), getpiprofile (Profiles) and getinfo (OS / Pi-Star Info) are answered from the host,
+ * gateway and display settings (-H, -G, -D), the programs' own -v output (-B) and the OS files (-O, -P, -C, -M). They hold
+ * the display program off too, so they are written to the screen's port. getpiprofile and getsystem are never logged.
+ *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-H MMDVM-Host.ini] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port] [-T color themes file]
@@ -91,6 +96,13 @@ static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
 // ColorThemes.ini, the first that opens. /home survives Pi-Star updates; /etc is where Pi-Star 4 kept it.
 static std::string g_hostIni = "/etc/mmdvmhost/MMDVM-Host.ini";   // where the Pi-Star 5 Beta keeps the mode settings (Pi-Star 4: /etc/mmdvmhost)
+static std::string g_gatewayIni = "/etc/dmrclients/DMRGateway.ini";
+static std::string g_displayIni = "/etc/mmdvmhost/MMDVM-Display.ini";
+static std::string g_binDir = "/usr/bin";                       // MMDVM-Host, DMRGateway and MMDVM-Display, asked for their versions
+static std::string g_osRelease = "/etc/os-release";
+static std::string g_piRelease = "/etc/pistar-os-release";
+static std::string g_cpuInfo = "/proc/cpuinfo";
+static std::string g_memInfo = "/proc/meminfo";
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
 static mosquitto*  g_mosq = nullptr;
 static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
@@ -449,6 +461,207 @@ static std::string allModeHang()
 	return out;
 }
 
+// The pages of the Auxiliary Menu (2026-12-06): each reads settings and answers one line of fields joined with "|".
+// A field the Pi-Star 5 Beta has no setting for is left empty, as the Pi-Star 4 scripts did.
+
+// What may go inside a quoted field: printable ASCII without the quote, backslash or our "|" separator
+static std::string field(const std::string& in)
+{
+	std::string out;
+	for (unsigned char c : in)
+		if (c >= 0x20U && c < 0x7FU && c != '"' && c != '\\' && c != '|')
+			out += (char)c;
+	while (!out.empty() && out.back() == ' ')
+		out.pop_back();
+	return out;
+}
+
+// Digits with an optional sign and decimal point: offsets, frequencies, brightness
+static std::string numeric(const std::string& in)
+{
+	if (in.empty() || in.size() > 12U || in.find_first_not_of("0123456789.-") != std::string::npos)
+		return "";
+	return in;
+}
+
+static std::string iniAt(const std::string& path, const std::string& section, const char* key)
+{
+	FILE* f = ::fopen(path.c_str(), "r");
+	if (f == nullptr)
+		return "";
+	std::string value = iniValue(f, section, key);
+	::fclose(f);
+	return value;
+}
+
+// The text after the separator in line n (1 is the first) of a file, without surrounding spaces and quotes
+static std::string fileLine(const std::string& path, unsigned n)
+{
+	FILE* f = ::fopen(path.c_str(), "r");
+	if (f == nullptr)
+		return "";
+	char line[256];
+	std::string out;
+	for (unsigned i = 1U; ::fgets(line, sizeof(line), f) != nullptr; i++)
+		if (i == n) {
+			out.assign(line, ::strcspn(line, "\r\n"));
+			break;
+		}
+	::fclose(f);
+	return out;
+}
+
+// The first line of a file that starts with prefix, whole
+static std::string lineStarting(const std::string& path, const char* prefix)
+{
+	FILE* f = ::fopen(path.c_str(), "r");
+	if (f == nullptr)
+		return "";
+	char line[256];
+	std::string out;
+	while (::fgets(line, sizeof(line), f) != nullptr)
+		if (::strncmp(line, prefix, ::strlen(prefix)) == 0) {
+			out.assign(line, ::strcspn(line, "\r\n"));
+			break;
+		}
+	::fclose(f);
+	return out;
+}
+
+static std::string afterSeparator(const std::string& line)
+{
+	size_t at = line.find_first_of(":=");
+	std::string v = at == std::string::npos ? "" : line.substr(at + 1);
+	size_t first = v.find_first_not_of(" \t\"");
+	size_t last = v.find_last_not_of(" \t\"");
+	return first == std::string::npos ? "" : v.substr(first, last - first + 1);
+}
+
+static std::string withoutSpaces(const std::string& in)
+{
+	std::string out;
+	for (char c : in)
+		if (c != ' ' && c != '\t')
+			out += c;
+	return out;
+}
+
+// getgate.sh <0|1|2|3> (DMRGateway page): 0 the host's address and whitelist, 1 which gateway networks are enabled, 2 their
+// addresses, 3 their names; each led by 1 if the host talks to a gateway at 127.0.0.1.
+static std::string gateAnswer(const std::string& args)
+{
+	size_t start = args.find_first_not_of(' ');
+	if (start == std::string::npos || args.size() < start + 1U || args.find_first_not_of(' ', start + 1U) != std::string::npos)
+		return "";
+	char which = args[start];
+	std::string address = iniAt(g_hostIni, "DMR Network", "Address");
+	if (address.empty())
+		address = iniAt(g_hostIni, "DMR Network", "GatewayAddress");
+	std::string out = address == "127.0.0.1" ? "1" : "0";
+	if (which == '0')
+		return out + "|" + field(address) + "|" + field(iniAt(g_hostIni, "DMR", "WhiteList"));
+	const char* key = which == '1' ? "Enabled" : which == '2' ? "Address" : which == '3' ? "Name" : nullptr;
+	if (key == nullptr)
+		return "";
+	for (int n = 1; n <= 6; n++) {
+		std::string value = iniAt(g_gatewayIni, "DMR Network " + std::to_string(n), key);
+		out += "|" + (which == '1' ? (value == "0" || value == "1" ? value : "") : field(value));
+	}
+	return out;
+}
+
+// The RX or TX frequency: [Info] in the Pi-Star 4 host file, [Modem] in the Beta's
+static std::string frequency(const char* key)
+{
+	std::string value = numeric(iniAt(g_hostIni, "Info", key));
+	return value.empty() ? numeric(iniAt(g_hostIni, "Modem", key)) : value;
+}
+
+// getsystem.sh (System Parameters): RX offset, TX offset, RX and TX frequency, DMR ID, callsign, duplex
+static std::string systemAnswer()
+{
+	return numeric(iniAt(g_hostIni, "Modem", "RXOffset")) + "|" + numeric(iniAt(g_hostIni, "Modem", "TXOffset")) + "|" +
+	       frequency("RXFrequency") + "|" + frequency("TXFrequency") + "|" +
+	       numeric(iniAt(g_hostIni, "General", "Id")) + "|" + field(iniAt(g_hostIni, "General", "Callsign")) + "|" +
+	       numeric(iniAt(g_hostIni, "General", "Duplex"));
+}
+
+// getpiprofile.sh (Profiles): the current settings as the first profile. The DMR network password is part of it, as on
+// Pi-Star 4, so the page can show and correct it (the Beta host file has none: the gateway holds the passwords).
+static std::string profileAnswer()
+{
+	return "0|Current|" + numeric(iniAt(g_hostIni, "Modem", "RXOffset")) + "|" + numeric(iniAt(g_hostIni, "Modem", "TXOffset")) + "|" +
+	       frequency("RXFrequency") + "|" + frequency("TXFrequency") + "|" +
+	       field(iniAt(g_hostIni, "DMR Network", "Address")) + "|" + field(iniAt(g_hostIni, "DMR", "WhiteList")) + "|" +
+	       field(iniAt(g_hostIni, "DMR Network", "Password"));
+}
+
+// getnextion.sh (Nextion Parameters): driver log level, wait for LAN, sleep, remove dim, brightness, idle brightness, tag.
+// The Beta has no NextionDriver; its brightness settings are in MMDVM-Display.ini.
+static std::string nextionAnswer()
+{
+	std::string out;
+	for (const char* key : {"LogLevel", "WaitForLan", "SleepWhenInactive", "RemoveDim"})
+		out += numeric(iniAt(g_displayIni, "NextionDriver", key)) + "|";
+	return out + numeric(iniAt(g_displayIni, "Nextion", "Brightness")) + "|" + numeric(iniAt(g_displayIni, "Nextion", "IdleBrightness")) + "|";
+}
+
+// The first line "<program> -v" prints, such as "MMDVM-Host version 20261028 git #456ecdf"
+static std::string versionLine(const std::string& program)
+{
+	std::string command = g_binDir + "/" + program + " -v 2>/dev/null </dev/null";
+	FILE* p = ::popen(command.c_str(), "r");
+	if (p == nullptr)
+		return "";
+	char line[200];
+	std::string out;
+	if (::fgets(line, sizeof(line), p) != nullptr)
+		out.assign(line, ::strcspn(line, "\r\n"));
+	::pclose(p);
+	return out;
+}
+
+static std::string wordOf(const std::string& line, unsigned n)
+{
+	size_t at = 0;
+	for (unsigned i = 1U;; i++) {
+		size_t from = line.find_first_not_of(' ', at);
+		if (from == std::string::npos)
+			return "";
+		size_t to = line.find(' ', from);
+		if (i == n)
+			return line.substr(from, to == std::string::npos ? std::string::npos : to - from);
+		if (to == std::string::npos)
+			return "";
+		at = to;
+	}
+}
+
+// getversions.sh (System Parameters): host, gateway and display versions; "\r" is the screen's line break. The Beta shows
+// MMDVM-Display where Pi-Star 4 showed NextionDriver. They only change with an update, which restarts this program.
+static std::string versionsAnswer()
+{
+	static std::string known;
+	if (known.empty()) {
+		std::string host = versionLine("MMDVM-Host"), gateway = versionLine("DMRGateway"), display = versionLine("MMDVM-Display");
+		known = field(wordOf(host, 3)) + "\\r" + field(wordOf(host, 5)) + "|" + field(wordOf(gateway, 3)) + "\\r" +
+			field(wordOf(gateway, 5)) + "|" + field(wordOf(display, 3));
+	}
+	return known;
+}
+
+// getinfo.sh (OS / Pi-Star Info): operating system, Pi-Star version, the Pi's model (else the second line of cpuinfo, as the
+// Pi-Star 4 script printed), memory total and available, the Alpine release
+static std::string infoAnswer()
+{
+	std::string cpu = afterSeparator(lineStarting(g_cpuInfo, "Model"));
+	if (cpu.empty())
+		cpu = afterSeparator(fileLine(g_cpuInfo, 2));
+	return field(afterSeparator(fileLine(g_osRelease, 1))) + "|" + field(afterSeparator(lineStarting(g_piRelease, "Version"))) + "|" +
+	       field(cpu) + "|" + field(withoutSpaces(fileLine(g_memInfo, 1))) + "|" + field(withoutSpaces(fileLine(g_memInfo, 3))) + "|" +
+	       field(withoutSpaces(lineStarting(g_piRelease, "Alpine Version")));
+}
+
 // The Colors 1 page, which asks in result01, fills its six boxes, MMDVM to D-Star, from the second to the seventh pair
 // (seen 2026-12-05), so for it the last pair, M17, which has no box there, goes first. Colors 2 reads the list as it is.
 static std::string lastPairFirst(const std::string& list)
@@ -597,6 +810,20 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = allModes();
 	else if (script == "getallmodehang")
 		out = allModeHang();
+	else if (script == "getgate") {
+		out = gateAnswer(args);
+		if (out.empty())
+			return false;
+	} else if (script == "getsystem")
+		out = systemAnswer();
+	else if (script == "getpiprofile")
+		out = profileAnswer();
+	else if (script == "getnextion")
+		out = nextionAnswer();
+	else if (script == "getversions")
+		out = versionsAnswer();
+	else if (script == "getinfo")
+		out = infoAnswer();
 	else if (script == "getLH8") {
 		unsigned int page = 0;
 		if (!args.empty() && args.find_first_not_of(' ') != std::string::npos)
@@ -834,14 +1061,19 @@ static void onRequest(const unsigned char* data, int len)
 	::snprintf(field, sizeof(field), "result%02u.txt", number);
 	if (script == "getlhtime")
 		screenAskedLastHeardTime();
-	say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, value.c_str());
+	bool menuPage = script == "getgate" || script == "getsystem" || script == "getpiprofile" || script == "getnextion" ||
+			script == "getversions" || script == "getinfo";
+	if (script == "getpiprofile" || script == "getsystem")
+		say("%s -> %s (the answer holds a password, a callsign or an ID: not logged)", script.c_str(), field);
+	else
+		say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, value.c_str());
 	std::string reply = std::string(field) + "=\"" + value + "\"";
 	if (script == "getlhtime" && g_holdMs > 0) {
 		std::lock_guard<std::mutex> lock(g_laterLock);
 		g_later.push_back(Later{std::chrono::steady_clock::now() + std::chrono::milliseconds(g_holdMs), reply});
 		return;
 	}
-	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || script == "getallmodes" || script == "getallmodehang" || oneColorSet) && !g_screen.empty()) {
+	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || script == "getallmodes" || script == "getallmodehang" || menuPage || oneColorSet) && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
 		return;
@@ -1173,6 +1405,13 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
 		else if (!::strcmp(argv[i], "-T")) g_themes = {argv[i + 1]};
 		else if (!::strcmp(argv[i], "-H")) g_hostIni = argv[i + 1];
+		else if (!::strcmp(argv[i], "-G")) g_gatewayIni = argv[i + 1];
+		else if (!::strcmp(argv[i], "-D")) g_displayIni = argv[i + 1];
+		else if (!::strcmp(argv[i], "-B")) g_binDir = argv[i + 1];
+		else if (!::strcmp(argv[i], "-O")) g_osRelease = argv[i + 1];
+		else if (!::strcmp(argv[i], "-P")) g_piRelease = argv[i + 1];
+		else if (!::strcmp(argv[i], "-C")) g_cpuInfo = argv[i + 1];
+		else if (!::strcmp(argv[i], "-M")) g_memInfo = argv[i + 1];
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)

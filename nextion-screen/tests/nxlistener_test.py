@@ -9,6 +9,13 @@ import os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 # A broker already on 1883 (the system's mosquitto service) is left alone: NXTEST_PORT=18830 runs the tests on another port.
 PORT = int(os.environ.get('NXTEST_PORT', '1883'))
+# NXTEST_QUICK=1 runs the answers and saves only (about 1 minute) and skips the tests that wait on timers: the heartbeat,
+# stuck-screen recovery, Release TG and the broker wait. Run everything before a push.
+QUICK = bool(os.environ.get('NXTEST_QUICK'))
+
+
+class Quick(Exception):
+    pass
 
 
 def text(s):
@@ -168,6 +175,10 @@ def stuck_screen(binary, tmp):
         check('and the Colors page', written(0.5), b'result05.txt="|||||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getallmodes.sh ')
         check('and the Modes page', written(0.5), b'result05.txt="||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getgate.sh 0')
+        check('and the DMRGateway page', written(0.5), b'result05.txt="0||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getsystem.sh')
+        check('and System Parameters', written(0.5), b'result05.txt="||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getallmodehang.sh ')
         check('and its hang times', written(0.5), b'result05.txt="|||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getcolorset.sh 0')
@@ -308,7 +319,8 @@ def main(binary):
                 b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini'], stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
+                             '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -563,6 +575,48 @@ def main(binary):
         os.remove(tmp + '/host.ini')
         check('modes: the file gone again', one(1, 'getallmodes.sh '), '|' * 6)
 
+        # the Auxiliary Menu pages
+        os.mkdir(tmp + '/bin')
+        for name, line in (('MMDVM-Host', 'MMDVM-Host version 20261028 git #456ecdf'), ('DMRGateway', 'DMRGateway version 20261028-RD git #0000000'),
+                           ('MMDVM-Display', 'MMDVM-Display version 20260828 git #4964375')):
+            with open(tmp + '/bin/' + name, 'w') as f:
+                f.write('#!/bin/sh\necho "%s"\n' % line)
+            os.chmod(tmp + '/bin/' + name, 0o755)
+        with open(tmp + '/host.ini', 'wb') as f:
+            f.write(b'[General]\nCallsign=W9SYS\nId=2999777\nDuplex=0\n[Modem]\nRXOffset=-50\nTXOffset=-50\nRXFrequency=445000000\n'
+                    b'TXFrequency=445000000\n[DMR]\nWhiteList=1,2\n[DMR Network]\nGatewayAddress=127.0.0.1\nPassword="se|cret"\n')
+        with open(tmp + '/gateway.ini', 'wb') as f:
+            f.write(b'[DMR Network 1]\nEnabled=1\nName=BM_3103\nAddress=bm.example.net\n[DMR Network 2]\nEnabled=0\nName=TGIF_Network\nAddress=tgif.network\n'
+                    b'[DMR Network 3]\nEnabled=x\nName=Mnet"x\n')
+        with open(tmp + '/display.ini', 'wb') as f:
+            f.write(b'[Nextion]\nBrightness=50\nIdleBrightness=20\n')
+        with open(tmp + '/os-release', 'w') as f:
+            f.write('NAME="Alpine Linux"\nID=alpine\n')
+        with open(tmp + '/pistar-release', 'w') as f:
+            f.write('Pi-Star OS\nBuild Date: 2026-12-06\nVersion: 2026.12.06.1\nAlpine Version: 3.23\n')
+        with open(tmp + '/cpuinfo', 'w') as f:
+            f.write('processor\t: 0\nBogoMIPS\t: 108.00\nModel\t\t: Raspberry Pi 4 Model B Rev 1.5\n')
+        with open(tmp + '/meminfo', 'w') as f:
+            f.write('MemTotal:         938756 kB\nMemFree:          754880 kB\nMemAvailable:     841352 kB\n')
+        check('getgate 0: gateway flag, host address, whitelist', one(1, 'getgate.sh 0'), '1|127.0.0.1|1,2')
+        check('getgate 1: networks enabled', one(1, 'getgate.sh 1'), '1|1|0||||')
+        check('getgate 2: network addresses', one(2, 'getgate.sh 2'), '1|bm.example.net|tgif.network||||')
+        check('getgate 3: network names, bad characters dropped', one(3, 'getgate.sh 3'), '1|BM_3103|TGIF_Network|Mnetx|||')
+        check('getgate with no or an odd argument: not answered', (answers(1, 'getgate.sh '), answers(1, 'getgate.sh 7'), answers(1, 'getgate.sh 0 1')), ([], [], []))
+        check('getsystem', one(1, 'getsystem.sh'), '-50|-50|445000000|445000000|2999777|W9SYS|0')
+        with open(tmp + '/host.ini', 'ab') as f:
+            f.write(b'[Info]\nRXFrequency=146520000\nTXFrequency=146520000\n')
+        check('getsystem: the Pi-Star 4 layout (frequencies in [Info]) is used when there is one', one(1, 'getsystem.sh'), '-50|-50|146520000|146520000|2999777|W9SYS|0')
+        check('getpiprofile, with the password the page shows and corrects', one(1, 'getpiprofile.sh'), '0|Current|-50|-50|146520000|146520000||1,2|secret')
+        check('getnextion: no driver section, brightness from the display file', one(1, 'getnextion.sh'), '||||50|20|')
+        check('getversions: host, gateway and display, \\r between version and git', one(2, 'getversions.sh'), '20261028\\r#456ecdf|20261028-RD\\r#0000000|20260828')
+        check('getinfo', one(1, 'getinfo.sh'), 'Alpine Linux|2026.12.06.1|Raspberry Pi 4 Model B Rev 1.5|MemTotal:938756kB|MemAvailable:841352kB|AlpineVersion:3.23')
+        said = open(tmp + '/log').read()
+        check('log: no password, callsign or ID from getpiprofile and getsystem', ('secret' in said, 'W9SYS' in said, '2999777' in said), (False, False, False))
+        check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
+        if QUICK:
+            print('quick run: the heartbeat, restart, broker-wait, stuck-screen and Release TG tests were skipped')
+            raise Quick
         mode('DMR')
         check('no heartbeat while the host is in DMR mode', beats(3.0), 0)
         check('requests are still answered then', len(answers(9, 'getDMRnetwork.sh')), 1)
@@ -607,6 +661,8 @@ def main(binary):
         proc.wait(10)
         stuck_screen(binary, tmp)
         release_tg(binary, tmp)
+    except Quick:
+        pass
     finally:
         proc.terminate()
         try:

@@ -97,7 +97,7 @@ def stuck_screen(binary, tmp):
     port = tmp + '/port'
     open(port, 'wb').close()
     out = open(tmp + '/rec.log', 'w')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port, '-W', '/nonexistent/wpa.conf', '-S', '/bin/false'], stdout=out, stderr=subprocess.STDOUT)
     host = Client('rechost')
     time.sleep(1.5)
 
@@ -179,6 +179,12 @@ def stuck_screen(binary, tmp):
         check('and the DMRGateway page', written(0.5), b'result05.txt="0||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getsystem.sh')
         check('and System Parameters', written(0.5), b'result05.txt="||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getallwifi.sh')
+        check('and the Wi-Fi list', written(0.5), b'result05.txt="||||||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getwifiprofile.sh 0')
+        check('and a Wi-Fi profile', written(0.5), b'result05.txt="0||||"\xff\xff\xffclick S0,1\xff\xff\xff')
+        asks('getwifilist.sh 1 ')
+        check('and the Wi-Fi scan', written(0.5), b'result05.txt="||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getallmodehang.sh ')
         check('and its hang times', written(0.5), b'result05.txt="|||||||||||"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getcolorset.sh 0')
@@ -320,7 +326,8 @@ def main(binary):
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
     proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
-                             '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo'], stdout=log, stderr=subprocess.STDOUT)
+                             '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo',
+                             '-W', tmp + '/wpa.conf', '-S', tmp + '/scan.sh', '-R', '300'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -611,7 +618,33 @@ def main(binary):
         check('getnextion: no driver section, brightness from the display file', one(1, 'getnextion.sh'), '||||50|20|')
         check('getversions: host, gateway and display, \\r between version and git', one(2, 'getversions.sh'), '20261028\\r#456ecdf|20261028-RD\\r#0000000|20260828')
         check('getinfo', one(1, 'getinfo.sh'), 'Alpine Linux|2026.12.06.1|Raspberry Pi 4 Model B Rev 1.5|MemTotal:938756kB|MemAvailable:841352kB|AlpineVersion:3.23')
+        with open(tmp + '/wpa.conf', 'w') as f:
+            f.write('ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\ncountry=EN\n'
+                    'network={\n\tssid="HomeNet"\n\t#psk="hunter2pw"\n\tpsk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\tpriority=1\n}\n'
+                    'network={\n\tssid="Shop Net"\n\tpsk="plainpass"\n\tid_str="shop"\n\tpriority=3\n}\n')
+        with open(tmp + '/scan.sh', 'w') as f:
+            f.write('#!/bin/sh\n')
+            f.write('m=$(cat %s/scanmode 2>/dev/null)\n' % tmp)
+            f.write('if [ "$m" = slow ]; then echo slow2 > %s/scanmode; echo "Signal level=-60 dBm"; echo \'ESSID:"Only"\'; exit; fi\n' % tmp)
+            f.write('if [ "$m" = slow2 ]; then for x in "-70 Weak" "-40 Strong" "-60 Only"; do set -- $x; echo "Signal level=$1 dBm"; echo "ESSID:\\"$2\\""; done; exit; fi\n')
+            for i in range(1, 12):
+                f.write('echo \'                    ESSID:"Net%d"\'\n' % i)
+            f.write('echo \'                    ESSID:"Net1"\'\necho \'                    ESSID:"\\x00\\x00"\'\necho \'                    ESSID:""\'\n')
+        os.chmod(tmp + '/scan.sh', 0o755)
+        check('getallwifi: SSIDs, priorities, ID strings of the network blocks', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
+        check('getwifiprofile 0: the plain password from the comment, not the hash', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|hunter2pw|1|')
+        check('getwifiprofile 1: a plain psk, an ID string', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
+        check('getwifiprofile 4: an empty slot', one(2, 'getwifiprofile.sh 4'), '4||||')
+        check('getwifiprofile: bad or missing numbers not answered', (answers(2, 'getwifiprofile.sh '), answers(2, 'getwifiprofile.sh 5'), answers(2, 'getwifiprofile.sh 0 1')), ([], [], []))
+        check('getwifilist 1: nine names, no repeats, none hidden', one(1, 'getwifilist.sh 1 '), 'Net1|Net2|Net3|Net4|Net5|Net6|Net7|Net8|Net9')
+        check('getwifilist 2: the rest', one(1, 'getwifilist.sh 2'), 'Net10|Net11|||||||')
+        with open(tmp + '/scanmode', 'w') as f:
+            f.write('slow')
+        check('getwifilist: a first read of one network is read again, strongest first', one(1, 'getwifilist.sh 1 '), 'Strong|Only|Weak||||||')
+        os.remove(tmp + '/scanmode')
+        check('getwifilist: another page not answered', answers(1, 'getwifilist.sh 3'), [])
         said = open(tmp + '/log').read()
+        check('log: no Wi-Fi password or network name', ('hunter2pw' in said, 'plainpass' in said, 'HomeNet' in said, 'Net5' in said), (False, False, False, False))
         check('log: no password, callsign or ID from getpiprofile and getsystem', ('secret' in said, 'W9SYS' in said, '2999777' in said), (False, False, False))
         check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
         if QUICK:

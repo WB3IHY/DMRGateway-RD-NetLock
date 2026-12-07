@@ -49,6 +49,7 @@
 #include <mosquitto.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cctype>
@@ -103,6 +104,12 @@ static std::string g_osRelease = "/etc/os-release";
 static std::string g_piRelease = "/etc/pistar-os-release";
 static std::string g_cpuInfo = "/proc/cpuinfo";
 static std::string g_memInfo = "/proc/meminfo";
+static std::string g_wpaConf = "/etc/wpa_supplicant/wpa_supplicant.conf";   // the Wi-Fi profiles: one network block each
+// Starting a scan needs root: the installer lets this program's user run the first command (sudoers); without that rule the
+// second, which only reads the scan the Pi already made, lists the connected network.
+static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
+static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
+static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
 static mosquitto*  g_mosq = nullptr;
 static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
@@ -662,6 +669,165 @@ static std::string infoAnswer()
 	       field(withoutSpaces(lineStarting(g_piRelease, "Alpine Version")));
 }
 
+// The Wi-Fi page (2026-12-06). On Pi-Star 4 the five profiles lived in wifiprofiles.ini; the Beta has only wpa_supplicant.conf,
+// so each network block there is a profile, in file order. A password is read from the "#psk=" comment wpa_passphrase leaves.
+struct WifiProfile {
+	std::string ssid, password, priority, id;
+};
+
+static std::string quoted(const std::string& value)
+{
+	if (value.size() >= 2U && value.front() == '"' && value.back() == '"')
+		return value.substr(1, value.size() - 2U);
+	return value;
+}
+
+static std::vector<WifiProfile> wifiProfiles()
+{
+	std::vector<WifiProfile> out;
+	FILE* f = ::fopen(g_wpaConf.c_str(), "r");
+	if (f == nullptr)
+		return out;
+	char line[300];
+	bool inside = false;
+	while (::fgets(line, sizeof(line), f) != nullptr) {
+		std::string text(line, ::strcspn(line, "\r\n"));
+		size_t first = text.find_first_not_of(" \t");
+		text = first == std::string::npos ? "" : text.substr(first);
+		if (text.empty())
+			continue;
+		if (!inside) {
+			if (text.compare(0, 8, "network=") == 0 && text.find('{') != std::string::npos) {
+				inside = true;
+				out.push_back(WifiProfile());
+			}
+			continue;
+		}
+		if (text[0] == '}') {
+			inside = false;
+			continue;
+		}
+		WifiProfile& w = out.back();
+		bool plain = text.compare(0, 5, "#psk=") == 0;
+		size_t eq = text.find('=');
+		if (eq == std::string::npos || (text[0] == '#' && !plain))
+			continue;
+		size_t begin = plain ? 1U : 0U;
+		std::string key = text.substr(begin, eq - begin), value = text.substr(eq + 1U);
+		if (key == "ssid")
+			w.ssid = field(quoted(value));
+		else if (key == "priority")
+			w.priority = numeric(value);
+		else if (key == "id_str")
+			w.id = field(quoted(value));
+		else if (key == "psk" && (plain || (w.password.empty() && value[0] == '"')))
+			w.password = field(quoted(value));     // a hashed psk is not a password: left out
+	}
+	::fclose(f);
+	return out;
+}
+
+// The one character the screen sends after the script name, else empty
+static char oneArgument(const std::string& args)
+{
+	size_t from = args.find_first_not_of(' ');
+	if (from == std::string::npos || args.find_first_not_of(' ', from + 1U) != std::string::npos)
+		return 0;
+	return args[from];
+}
+
+// getwifiprofile.sh n (Load): n|ssid|password|priority|id_str
+static std::string wifiProfileAnswer(const std::string& args)
+{
+	char n = oneArgument(args);
+	if (n < '0' || n > '4')
+		return "";
+	std::vector<WifiProfile> all = wifiProfiles();
+	WifiProfile w = (unsigned)(n - '0') < all.size() ? all[n - '0'] : WifiProfile();
+	return std::string(1, n) + "|" + w.ssid + "|" + w.password + "|" + w.priority + "|" + w.id;
+}
+
+// getallwifi.sh (List): five SSIDs, five priorities, five ID strings
+static std::string allWifiAnswer()
+{
+	std::vector<WifiProfile> all = wifiProfiles();
+	std::string ssids, priorities, ids;
+	for (unsigned n = 0U; n < 5U; n++) {
+		WifiProfile w = n < all.size() ? all[n] : WifiProfile();
+		ssids += w.ssid + "|";
+		priorities += w.priority + "|";
+		ids += w.id + (n < 4U ? "|" : "");
+	}
+	return ssids + priorities + ids;
+}
+
+// The network names a scan lists, strongest signal first, no repeats, none hidden
+static std::vector<std::string> scannedNames(const std::string& scan)
+{
+	std::vector<std::pair<std::string, int>> found;
+	std::string command = scan + " 2>/dev/null </dev/null";
+	FILE* p = ::popen(command.c_str(), "r");
+	if (p != nullptr) {
+		char line[300];
+		int signal = -1000;
+		while (::fgets(line, sizeof(line), p) != nullptr) {
+			std::string text(line, ::strcspn(line, "\r\n"));
+			size_t level = text.find("Signal level=");
+			if (level != std::string::npos)
+				signal = ::atoi(text.c_str() + level + 13U);
+			size_t at = text.find("ESSID:\"");
+			if (at == std::string::npos || text.back() != '"' || text.size() < at + 8U)
+				continue;
+			std::string raw = text.substr(at + 7U, text.size() - at - 8U), name = field(raw);
+			if (name.empty() || raw.find("\\x00") != std::string::npos)
+				continue;                      // hidden networks show as \x00 characters
+			bool seen = false;
+			for (std::pair<std::string, int>& f : found)
+				if (f.first == name) {
+					seen = true;
+					f.second = f.second > signal ? f.second : signal;
+				}
+			if (!seen)
+				found.push_back(std::make_pair(name, signal));
+			signal = -1000;
+		}
+		::pclose(p);
+	}
+	std::stable_sort(found.begin(), found.end(), [](const std::pair<std::string, int>& x, const std::pair<std::string, int>& y) { return x.second > y.second; });
+	std::vector<std::string> names;
+	for (const std::pair<std::string, int>& f : found)
+		names.push_back(f.first);
+	return names;
+}
+
+// getwifilist.sh 1|2 (Scan WiFi, Page): nine network names a page, no repeats, none hidden. Page 1 scans; page 2 shows the rest of
+// that scan if it is under a minute old. Without the sudoers rule the scan is only the one the Pi already made (see g_scanCmd).
+static std::string wifiListAnswer(const std::string& args)
+{
+	char page = oneArgument(args);
+	if (page != '1' && page != '2')
+		return "";
+	static std::vector<std::string> names;
+	static std::chrono::steady_clock::time_point scanned;
+	if (page == '1' || std::chrono::steady_clock::now() - scanned > std::chrono::seconds(60)) {
+		names = scannedNames(g_scanCmd);
+		if (names.empty() && !g_scanFallback.empty())
+			names = scannedNames(g_scanFallback);
+		if (names.size() < 2U && g_scanRetryMs > 0) {      // the scan the first read started is not finished
+			std::this_thread::sleep_for(std::chrono::milliseconds(g_scanRetryMs));
+			std::vector<std::string> again = scannedNames(g_scanCmd);
+			if (again.size() > names.size())
+				names = again;
+		}
+		scanned = std::chrono::steady_clock::now();
+	}
+	std::string out;
+	unsigned base = page == '1' ? 0U : 9U;
+	for (unsigned n = 0U; n < 9U; n++)
+		out += (base + n < names.size() ? names[base + n] : "") + (n < 8U ? "|" : "");
+	return out;
+}
+
 // The Colors 1 page, which asks in result01, fills its six boxes, MMDVM to D-Star, from the second to the seventh pair
 // (seen 2026-12-05), so for it the last pair, M17, which has no box there, goes first. Colors 2 reads the list as it is.
 static std::string lastPairFirst(const std::string& list)
@@ -824,6 +990,13 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = versionsAnswer();
 	else if (script == "getinfo")
 		out = infoAnswer();
+	else if (script == "getallwifi")
+		out = allWifiAnswer();
+	else if (script == "getwifiprofile" || script == "getwifilist") {
+		out = script == "getwifilist" ? wifiListAnswer(args) : wifiProfileAnswer(args);
+		if (out.empty())
+			return false;
+	}
 	else if (script == "getLH8") {
 		unsigned int page = 0;
 		if (!args.empty() && args.find_first_not_of(' ') != std::string::npos)
@@ -1062,9 +1235,9 @@ static void onRequest(const unsigned char* data, int len)
 	if (script == "getlhtime")
 		screenAskedLastHeardTime();
 	bool menuPage = script == "getgate" || script == "getsystem" || script == "getpiprofile" || script == "getnextion" ||
-			script == "getversions" || script == "getinfo";
-	if (script == "getpiprofile" || script == "getsystem")
-		say("%s -> %s (the answer holds a password, a callsign or an ID: not logged)", script.c_str(), field);
+			script == "getversions" || script == "getinfo" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist";
+	if (script == "getpiprofile" || script == "getsystem" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist")
+		say("%s -> %s (the answer holds a password, a callsign, an ID or network names: not logged)", script.c_str(), field);
 	else
 		say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, value.c_str());
 	std::string reply = std::string(field) + "=\"" + value + "\"";
@@ -1412,6 +1585,9 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-P")) g_piRelease = argv[i + 1];
 		else if (!::strcmp(argv[i], "-C")) g_cpuInfo = argv[i + 1];
 		else if (!::strcmp(argv[i], "-M")) g_memInfo = argv[i + 1];
+		else if (!::strcmp(argv[i], "-W")) g_wpaConf = argv[i + 1];
+		else if (!::strcmp(argv[i], "-S")) { g_scanCmd = argv[i + 1]; g_scanFallback.clear(); g_scanRetryMs = 0; }
+		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
 	if (seconds < 1)

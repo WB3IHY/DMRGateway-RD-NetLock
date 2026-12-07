@@ -55,6 +55,13 @@ do_install() {
 	install -m 755 "$D/nextion-screen.cron" "$PERIODIC/15min/nextion-screen"
 	install -m 755 "$D/nextion-screen.cron" /etc/periodic/15min/nextion-screen
 	install -m 755 "$D/nextion-screen.init" /etc/init.d/nextion-screen
+	# Scan WiFi needs root to start a scan. This lets the listener's user run that one command and nothing else.
+	rule=/etc/sudoers.d/nextion-screen
+	if [ -d /etc/sudoers.d ] && command -v visudo >/dev/null; then
+		echo 'nobody ALL=(root) NOPASSWD: /usr/sbin/iwlist wlan0 scanning' >"$rule.new"
+		chmod 440 "$rule.new"
+		if visudo -c -f "$rule.new" >/dev/null 2>&1; then mv "$rule.new" "$rule"; else rm -f "$rule.new"; say "Note: the Wi-Fi scan will only list the connected network."; fi
+	fi
 	rc-update add nextion-screen default >/dev/null
 	rc-service nextion-screen stop >/dev/null 2>&1 || true
 	rc-service nextion-screen start >/dev/null
@@ -65,7 +72,7 @@ do_remove() {
 	root
 	rc-service nextion-screen stop >/dev/null 2>&1
 	rc-update del nextion-screen default >/dev/null 2>&1
-	rm -f /etc/init.d/nextion-screen /etc/periodic/15min/nextion-screen "$PERIODIC/15min/nextion-screen"
+	rm -f /etc/sudoers.d/nextion-screen /etc/init.d/nextion-screen /etc/periodic/15min/nextion-screen "$PERIODIC/15min/nextion-screen"
 	if [ -f "$D/made-periodic" ] && [ -z "$(find "$PERIODIC" ! -type d 2>/dev/null)" ]; then
 		if grep -q ' /etc/periodic ' /proc/mounts; then umount /etc/periodic; fi
 		grep -q ' /etc/periodic ' /proc/mounts || rm -rf "$PERIODIC"

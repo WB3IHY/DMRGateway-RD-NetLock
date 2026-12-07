@@ -151,6 +151,10 @@ with or without the gateway above; the screen's top line (network name) needs th
   settings files, the programs' `-v` output and the OS files. Their save and load buttons are not supported yet. The
   listener's log never records the Profiles or System Parameters answers, since they can hold a password, a callsign
   and an ID.
+* Wi-Fi page (read side): Load, the Wi-Fi Profiles List and Scan WiFi are filled in. Each network block in
+  `wpa_supplicant.conf` is a profile (up to five); the password shown is the plain one in the `#psk=` comment, never
+  the hash. Scan WiFi lists what the Pi has already scanned, since this program cannot start a scan. Save, Single, Apply,
+  Reset Lan and Priority are not supported yet. The log never records these answers.
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
@@ -229,6 +233,8 @@ trunking.
 * Screen support: the Auxiliary Menu pages DMRGateway, System Parameters, Nextion Parameters, Profiles and OS / Pi-Star
   Info are filled in (`getgate`, `getsystem`, `getversions`, `getnextion`, `getpiprofile`, `getinfo`). On the Pi-Star 5
   Beta the RX and TX frequencies are read from `[Modem]`, where that host file keeps them. Checked on the test Pi.
+* Screen support: the Wi-Fi page's Load, List and Scan buttons are answered (`getwifiprofile`, `getallwifi`,
+  `getwifilist`) from `wpa_supplicant.conf` and the Pi's last scan. The new options `-W` and `-S` name the two for tests.
 
 ### 2026-12-05
 * Screen support: a button that expects no answer and is not supported is now named in the log, and so is a request

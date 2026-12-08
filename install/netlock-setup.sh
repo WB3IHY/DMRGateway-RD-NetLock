@@ -1133,6 +1133,8 @@ Pi-Star sets it?" n || stop
 # time a page asks, so nothing is restarted. A file already there is never overwritten: it may hold the user's own colors.
 screen_colors() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	# on Pi-Star 4 the file there belongs to the screen's own scripts
+	[ -f /etc/pistar-os-release ] || die "this is not Pi-Star OS, so nothing was changed."
 	dir="$(dirname "$HOME_DIR")/TGIFSpot"
 	file="$dir/ColorThemes.ini"
 	if [ "$1" = off ]; then

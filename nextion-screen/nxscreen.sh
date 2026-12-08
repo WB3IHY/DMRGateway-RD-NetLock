@@ -55,12 +55,14 @@ do_install() {
 	install -m 755 "$D/nextion-screen.cron" "$PERIODIC/15min/nextion-screen"
 	install -m 755 "$D/nextion-screen.cron" /etc/periodic/15min/nextion-screen
 	install -m 755 "$D/nextion-screen.init" /etc/init.d/nextion-screen
-	# Scan WiFi needs root to start a scan. This lets the listener's user run that one command and nothing else.
+	# Scan WiFi needs root to start a scan, and the Wi-Fi file is root's alone after a dashboard save. These let the
+	# listener's user run those two commands and nothing else.
 	rule=/etc/sudoers.d/nextion-screen
 	if [ -d /etc/sudoers.d ] && command -v visudo >/dev/null; then
-		echo 'nobody ALL=(root) NOPASSWD: /usr/sbin/iwlist wlan0 scanning' >"$rule.new"
+		printf 'nobody ALL=(root) NOPASSWD: %s\n' '/usr/sbin/iwlist wlan0 scanning' \
+			'/bin/cat /etc/wpa_supplicant/wpa_supplicant.conf' >"$rule.new"
 		chmod 440 "$rule.new"
-		if visudo -c -f "$rule.new" >/dev/null 2>&1; then mv "$rule.new" "$rule"; else rm -f "$rule.new"; say "Note: the Wi-Fi scan will only list the connected network."; fi
+		if visudo -c -f "$rule.new" >/dev/null 2>&1; then mv "$rule.new" "$rule"; else rm -f "$rule.new"; say "Note: the Wi-Fi scan will only list the connected network, and Load and List may show nothing."; fi
 	fi
 	rc-update add nextion-screen default >/dev/null
 	rc-service nextion-screen stop >/dev/null 2>&1 || true

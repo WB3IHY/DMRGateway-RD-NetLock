@@ -107,6 +107,8 @@ static std::string g_memInfo = "/proc/meminfo";
 static std::string g_wpaConf = "/etc/wpa_supplicant/wpa_supplicant.conf";   // the Wi-Fi profiles: one network block each
 // Starting a scan needs root: the installer lets this program's user run the first command (sudoers); without that rule the
 // second, which only reads the scan the Pi already made, lists the connected network.
+// A dashboard save leaves the Wi-Fi file readable by root only: then it is read through the one sudoers rule for it
+static std::string g_wpaCmd = "sudo -n /bin/cat /etc/wpa_supplicant/wpa_supplicant.conf";
 static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
 static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
@@ -682,12 +684,32 @@ static std::string quoted(const std::string& value)
 	return value;
 }
 
+// A network name is "quoted" text, or else its bytes in hex, which is how the dashboard writes it
+static std::string wifiName(const std::string& value)
+{
+	if (value.empty() || value.size() % 2U != 0U || value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+		return quoted(value);
+	std::string name;
+	for (size_t i = 0U; i < value.size(); i += 2U)
+		name += char(::strtoul(value.substr(i, 2U).c_str(), nullptr, 16));
+	return name;
+}
+
 static std::vector<WifiProfile> wifiProfiles()
 {
 	std::vector<WifiProfile> out;
+	bool piped = false;
 	FILE* f = ::fopen(g_wpaConf.c_str(), "r");
-	if (f == nullptr)
+	if (f == nullptr && !g_wpaCmd.empty()) {
+		std::string command = g_wpaCmd + " 2>/dev/null </dev/null";
+		f = ::popen(command.c_str(), "r");
+		piped = f != nullptr;
+	}
+	const char* failed = "the Wi-Fi settings cannot be read, so Load and List show nothing: run the screen install again";
+	if (f == nullptr) {
+		say("%s", failed);
 		return out;
+	}
 	char line[300];
 	bool inside = false;
 	while (::fgets(line, sizeof(line), f) != nullptr) {
@@ -715,7 +737,7 @@ static std::vector<WifiProfile> wifiProfiles()
 		size_t begin = plain ? 1U : 0U;
 		std::string key = text.substr(begin, eq - begin), value = text.substr(eq + 1U);
 		if (key == "ssid")
-			w.ssid = field(quoted(value));
+			w.ssid = field(wifiName(value));
 		else if (key == "priority")
 			w.priority = numeric(value);
 		else if (key == "id_str")
@@ -723,7 +745,10 @@ static std::vector<WifiProfile> wifiProfiles()
 		else if (key == "psk" && (plain || (w.password.empty() && value[0] == '"')))
 			w.password = field(quoted(value));     // a hashed psk is not a password: left out
 	}
-	::fclose(f);
+	if (!piped)
+		::fclose(f);
+	else if (::pclose(f) != 0)
+		say("%s", failed);
 	return out;
 }
 
@@ -1585,7 +1610,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-P")) g_piRelease = argv[i + 1];
 		else if (!::strcmp(argv[i], "-C")) g_cpuInfo = argv[i + 1];
 		else if (!::strcmp(argv[i], "-M")) g_memInfo = argv[i + 1];
-		else if (!::strcmp(argv[i], "-W")) g_wpaConf = argv[i + 1];
+		else if (!::strcmp(argv[i], "-W")) { g_wpaConf = argv[i + 1]; g_wpaCmd.clear(); }
+		else if (!::strcmp(argv[i], "-K")) g_wpaCmd = argv[i + 1];      // after -W
 		else if (!::strcmp(argv[i], "-S")) { g_scanCmd = argv[i + 1]; g_scanFallback.clear(); g_scanRetryMs = 0; }
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }

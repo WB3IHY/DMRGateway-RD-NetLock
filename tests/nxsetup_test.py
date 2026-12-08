@@ -311,5 +311,15 @@ for how, version, word in (('block-9998', '20261028', 'stock gateway'), ('block-
     rc, err, did = run(d, 'INI=$T/gw.ini; preflight() { :; }; main ' + how)
     check('block with %s: refused, nothing changed' % word, rc != 0 and word in err and open(d + '/gw.ini').read() == '[General]\n', err)
 
+# Pi-Star 4 has no pistar-os-release: its own color file must be left where it is
+for how in ('colors-off', 'colors-on'):
+    d = setup()
+    os.remove(d + '/release')
+    os.makedirs(d + '/TGIFSpot')
+    open(d + '/TGIFSpot/ColorThemes.ini', 'w').write('mine')
+    rc, err, did = run(d, 'HOME_DIR=$T/netlock; main ' + how)
+    check('%s without Pi-Star OS: refused, color file untouched' % how, rc != 0 and 'not Pi-Star OS' in err and
+          os.listdir(d + '/TGIFSpot') == ['ColorThemes.ini'], err)
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

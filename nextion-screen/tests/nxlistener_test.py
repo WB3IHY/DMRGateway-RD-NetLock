@@ -14,6 +14,18 @@ PORT = int(os.environ.get('NXTEST_PORT', '1883'))
 QUICK = bool(os.environ.get('NXTEST_QUICK'))
 
 
+# NXTEST_ONLY=wifi (or several, with commas) runs the start-up checks and those sections only: use it while working on one
+# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu) and wifi.
+SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi')
+ONLY = set(filter(None, os.environ.get('NXTEST_ONLY', '').split(',')))
+if ONLY - set(SECTIONS):
+    sys.exit('NXTEST_ONLY: no section called %s (there are: %s)' % (', '.join(sorted(ONLY - set(SECTIONS))), ', '.join(SECTIONS)))
+
+
+def wanted(section):
+    return not ONLY or section in ONLY
+
+
 class Quick(Exception):
     pass
 
@@ -307,7 +319,12 @@ def main(binary):
     with open(tmp + '/mosquitto.conf', 'w') as f:
         f.write('user root\nlistener %d 127.0.0.1\nallow_anonymous true\n' % PORT)
     broker = subprocess.Popen(['mosquitto', '-c', tmp + '/mosquitto.conf'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(8)
+    for attempt in range(100):          # as soon as the broker listens (slow under emulation)
+        try:
+            socket.create_connection(('127.0.0.1', PORT), 1).close()
+            break
+        except OSError:
+            time.sleep(0.2)
     with open(tmp + '/temp', 'w') as f:
         f.write('45000\n')
     pub = Client('screen')
@@ -327,7 +344,7 @@ def main(binary):
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
     proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo',
-                             '-W', tmp + '/wpa.conf', '-S', tmp + '/scan.sh', '-R', '300'], stdout=log, stderr=subprocess.STDOUT)
+                             '-W', tmp + '/wpa.conf', '-K', tmp + '/readwpa.sh', '-S', tmp + '/scan.sh', '-R', '300'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -342,147 +359,10 @@ def main(binary):
             pub.publish('display/nextion-out', request(number, command, kw.get('prefix', b'\xf1')))
             return [p.decode() for t, p in screen.read(kw.get('wait', 1.2)) if t == 'display/nextion-in' and p.startswith(b'result')]
 
-        check('getDMRnetwork from the retained message', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
-        check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="113.0   45.0"'])
-        check('getlhtime before any call', answers(5, 'getlhtime.sh', wait=2.0), ['result05.txt="--:--/0.0|NA"'])
-        reply = [p.decode() for t, p in (pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh')) or screen.read(1.2))]
-        check('an answer is result, status.val=25, click S0,1',
-              [r for r in reply if not r.startswith('MMDVM.') and r != 'click S0,1' or r == 'click S0,1'][:1] and
-              ('status.val=25' in reply and 'result09.txt="DMR TGIF GW:2"' in reply), True)
+        def one(slot, script):
+            got = answers(slot, script)
+            return got[0].split('"')[1] if got else None
 
-        pub.publish('dmr-gateway/keyup', '{"keyup":{"id":3,"name":"Mnet","slot":2,"src_id":1,"dst_id":15031665,"net_dst_id":31665,"group":true}}')
-        time.sleep(0.5)
-        check('a key-up changes the network', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR MNET GW:3"'])
-        pub.publish('dmr-gateway/network', '{"network":{"locked":false}}', retain=True)
-        time.sleep(0.5)
-        check('lock off gives NA', answers(9, 'getDMRnetwork.sh'), ['result09.txt="NA|NA|NA"'])
-
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2,"duration":1.08,"rssi":{"ave":-50,"max":-47,"min":-60},"slot":2}}')
-        time.sleep(0.5)
-        # the screen holds its updates for about 0.5 s after asking: nothing may arrive in that window
-        pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
-        early = [p for t, p in screen.read(0.7) if p.startswith(b'result')]
-        late = [p for t, p in screen.read(1.3)]
-        check('getlhtime is held back 0.7 s or more, then sent with status and click',
-              (early, any(p.startswith(b'result05') for p in late), b'status.val=25' in late), ([], True, True))
-        pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
-        pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
-        order = [p.split(b'.')[0] for t, p in screen.read(2.0) if p.startswith(b'result')]
-        check('a request arriving during the delay is answered first', order, [b'result09', b'result05'])
-        a = answers(5, 'getlhtime.sh', wait=2.0)
-        check('getlhtime after a DMR call', bool(a) and re.fullmatch(r'result05\.txt="\d\d:\d\d/1\.1\|DMR"', a[0]) is not None, True)
-        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":1}}')
-        pub.publish('host/json', '{"RSSI":{"value":-47}}')
-        pub.publish('host/json', 'not json')
-        time.sleep(0.5)
-
-        check('getlhd before any call',
-              [a for a in answers(1, 'getlhd.sh')], ['result01.txt="na|na|na|Heard|Data|Available|No Last"'])
-        rf = '{"DMR":{"action":"start","dst_id":14000215,"group":"yes","slot":2,"source":"rf","src_id":1000001,"src_info":"N0AAA"}}'
-        pub.publish('host/json', rf)
-        pub.publish('host/json', '{"RSSI":{"value":-47}}')
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2756,"duration":1.08,"rssi":{"ave":-53,"max":-47,"min":-90},"slot":2}}')
-        time.sleep(0.5)
-        a = answers(1, 'getlhd.sh')
-        check('getlhd after an RF call', bool(a) and re.fullmatch(r'result01\.txt="\d{4}-\d\d-\d\d\|\d\d:\d\d\|DMR\|N0AAA\|Sam\|Leeds, New Mexico, USA\|14000215\|N/A\|0\.3%"', a[0]) is not None, True)
-        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":14009990,"group":"yes","slot":2,"source":"network","src_id":9990,"src_info":"9990"}}')
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":10.2,"loss":1.6,"slot":2}}')
-        time.sleep(0.5)
-        a = answers(1, 'getlhd.sh')
-        check('getlhd after a network call from an unknown ID', bool(a) and re.fullmatch(r'result01\.txt="[\d-]+\|\d\d:\d\d\|DMR\|9990\|\|N/A\|14009990\|2%\|0\.0%"', a[0]) is not None, True)
-        pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":1,"source":"network","src_id":1000003,"src_info":""}}')
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"loss":0.0,"slot":1}}')
-        time.sleep(0.5)
-        a = answers(1, 'getlhd.sh')
-        check('getlhd: no src_info, call and name come from the ID file (slot 1)', bool(a) and '|N0CALL|Nobody|N/A|9|0%|0.0%' in a[0], True)
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"slot":2}}')   # an end with no start
-        time.sleep(0.5)
-        a2 = answers(1, 'getlhd.sh')
-        check('an end with no start leaves the last call alone', a2, a)
-        # the last-8 pages: four callers each, newest first, one entry per callsign
-        a = answers(2, 'getLH8.sh 0')
-        check('getLH8 page 0: newest first, one entry per call', len(a) == 1 and re.fullmatch(
-            r'result02\.txt="\d\d:\d\d:\d\d DMR N0CALL Nobody \|\d\d:\d\d:\d\d DMR 9990 NoName \|\d\d:\d\d:\d\d DMR N0AAA Sam New Mexico USA \|"', a[0]) is not None, True)
-        for i, call in enumerate(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9']):
-            pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":2,"source":"network","src_id":%d,"src_info":"%s"}}' % (100 + i, call))
-            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":1.0,"loss":0.0,"slot":2}}')
-        time.sleep(0.5)
-        p0, p1, p2, p3 = [answers(2, 'getLH8.sh %d' % n)[0] for n in range(4)]
-        check('getLH8 pages hold 4 each, newest first; an empty page is a lone |', (p0.count('|'), p0.split()[2], p1.count('|'), p2.count('|'), p3.count('|')), (4, 'A9', 4, 4, 1))
-        check('getLH8 page 4 and a bad page are not answered', answers(2, 'getLH8.sh 4') + answers(2, 'getLH8.sh 1;2'), [])
-        a = answers(1, 'getlhd.sh')
-        check('getlhd is the latest call', bool(a) and '|DMR|A9|NoName|' not in a[0] and '|DMR|A9||' in a[0], True)
-        pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14030093,"group":"yes","slot":2,"source":"network","src_id":3155780,"src_info":"KD8UJS"}}')
-        pub.publish('host/json', '{"Text":{"mode":"DMR","slot":2,"value":"KD8UJS Jonesville, MI MMDVM"}}')
-        pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":35.7,"loss":0.0,"slot":2}}')
-        time.sleep(0.5)
-        a = answers(1, 'getlhd.sh')
-        check('a call joined part-way (late_entry) is recorded', bool(a) and '|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|0.0%' in a[0], True)
-        check('and it heads the last-8 list', answers(2, 'getLH8.sh 0')[0].split('"')[1].split()[2], 'KD8UJS')
-
-        def detail(args):
-            got = answers(1, 'getLH1.sh' + args)
-            return re.sub(r'\d{4}-\d\d-\d\d\|\d\d:\d\d', 'WHEN', got[0]) if got else None
-
-        kd = 'result01.txt="WHEN|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|35.7"'
-        check('getLH1: a caller heard, in detail with the duration', detail(' KD8UJS'), kd)
-        check('getLH1: trailing spaces are trimmed', detail(' KD8UJS   '), kd)
-        check('getLH1 without a callsign: the latest caller', detail(''), kd)
-        check('getLH1: an RF call has no loss', detail(' N0AAA'), 'result01.txt="WHEN|DMR|N0AAA|Sam|Leeds, New Mexico, USA|14000215|N/A|1.1"')
-        check('getLH1: not heard, found in the list by the part before "/"', detail(' N0ZZZ/Joe'), 'result01.txt="na|na|na|N0ZZZ/Joe|Jos?|Can|na|na|na"')
-        check('getLH1: unknown callsign', detail(' X9XXX'), 'result01.txt="na|na|na|X9XXX||N/A|na|na|na"')
-        check('no answer: "/" outside getLH1, or shell characters in it', answers(2, 'getLH8.sh /0') + answers(1, 'getLH1.sh A;reboot') + answers(1, 'getLH1.sh $(id)'), [])
-        pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14009050,"group":"yes","slot":2,"source":"network","src_id":3101210,"src_info":"W4END"}}')
-        pub.publish('host/json', '{"DMR":{"action":"lost","ber":0.0,"duration":11.46,"loss":12.6,"slot":2}}')
-        time.sleep(0.5)
-        a = answers(1, 'getlhd.sh')
-        check('a lost call is recorded with its loss', bool(a) and '|DMR|W4END||N/A|14009050|13%|0.0%' in a[0], True)
-        for label, number, command, prefix in [
-                ('restartMMDVM is never answered', 5, 'restartMMDVM.sh', b'\xf1'),
-                ('a command with shell characters', 9, 'getDMRnetwork.sh; reboot', b'\xf1'),
-                ('a command with a path trick', 9, '../../../bin/sh', b'\xf1'),
-                ('no reply wanted (F0)', 9, 'getDMRnetwork.sh', b'\xf0'),
-                ('reply number 0', 0, 'getDMRnetwork.sh', b'\xf1'),
-                ('reply number 40', 40, 'getDMRnetwork.sh', b'\xf1')]:
-            check('no answer: ' + label, answers(number, command, prefix=prefix), [])
-        def raw(text):
-            screen.read(0.2)
-            pub.publish('display/nextion-out', b'\xf1\x09' + text)
-            return [p for t_, p in screen.read(1.0) if p.startswith(b'result09')]
-
-        usual = raw(b'sudo /usr/local/etc/Nextion_Support/getDMRnetwork.sh')
-        # the forms found in the 2026-12-04 screen file, and near relatives
-        for label, text in [
-                ('new folder', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
-                ('sudo twice', b'sudo sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
-                ('leading space', b' sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
-                ('misspelled folder', b'sudo /home/pi-star/TGIFSpotrt/getDMRnetwork.sh'),
-                ('no sudo', b'/home/pi-star/TGIFSpot/getDMRnetwork.sh'),
-                ('trailing space', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh ')]:
-            got = raw(text)
-            check('screen form accepted: ' + label, (len(got), got == usual), (1, True))
-        for label, text in [
-                ('no folder at all', b'sudo getDMRnetwork.sh'),
-                ('another program first', b'sudo /bin/sh /x/getDMRnetwork.sh'),
-                ('shell characters in the folder', b'sudo /x;reboot/getDMRnetwork.sh'),
-                ('.sh followed by more', b'sudo /x/getDMRnetwork.shx')]:
-            check('not accepted: ' + label, raw(text), [])
-        # what is not supported is named in the log, without its arguments
-        screen.read(0.3)
-        for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/savewifiprofile.sh 1 HomeNet s3cretpw 90',
-                     b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi.sh  ',     # as recorded 2026-12-01
-                     b'\xf1 /home/pi-star/TGIFSpot/setsystem.sh s3cretpw',
-                     request(2, 'savewifistr.sh s3cretpw;x'),
-                     b'\xf0sudo mount -o remount,rw /'):
-            pub.publish('display/nextion-out', sent)
-        check('unsupported commands: nothing sent to the screen',
-              [p for t_, p in screen.read(1.5) if p.startswith(b'result')], [])
-        log.flush()
-        said = open(tmp + '/log', errors='replace').read()
-        for line in ('ignored: savewifiprofile (no answer expected)', 'ignored: setwifi (no answer expected)',
-                     'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
-            check('log: ' + line, line in said, True)
-        check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
         def beats(seconds):
             return sum(1 for t, p in screen.read(seconds) if p == b'MMDVM.status.val=24')
 
@@ -491,162 +371,326 @@ def main(binary):
             time.sleep(0.5)
             screen.read(0.3)
 
-        # page colors: the file is read at each request
-        def colors(args):
-            got = answers(3, 'getcolorset.sh' + args)
-            return got[0].split('"')[1] if got else None
-        check('colors: no file, an empty answer', colors(' 0 MMDVM '), '||NA||||')
-        with open(tmp + '/themes', 'wb') as f:
-            f.write(b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 5 \r\nSplit=0\r\n\t\r\n[D-Star]\r\nTheme=1\r\n'
-                    b'[YSF]\r\nTheme=99\r\nSplit=1\r\n[P25]\r\nTheme=8\r\nSplit=1\r\n'
-                    b'[Theme1]\r\nColor=Black\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0\r\n'
-                    b'[Theme4]\r\nColor=Blue\r\nCB1=2047\r\nCT1=14\r\nCB2=14\r\nCT2=2047\r\n'
-                    b'[Theme5]\r\nCB1=63488\r\nCT1=65504\r\nCB2=65504\r\nCT2=63588\r\n'
-                    b'[Theme8]\r\nCB1=70000\r\nCT1=1"x\r\nCB2=31\r\n')
-        for label, args, want in [
-                ('the idle page, as the screen sends it', ' 0 MMDVM ', '4|1|NA|2047|14|14|2047'),
-                ('the DMR page, spaces around =', ' 0 DMR ', '5|0|NA|63488|65504|65504|63588'),
-                ('D-Star, no Split', ' 0 D-Star', '1||NA|0|65535|65535|0'),
-                ('a theme by number', ' 4', '4||NA|2047|14|14|2047'),
-                ('a theme the file lacks', ' 0 YSF', '99|1|NA||||'),
-                ('values that are not colors are left out', ' 0 P25', '8|1|NA|||31|'),
-                ('a page the file lacks', ' 0 M17', '||NA||||'),
-                ('an unknown page', ' 4 Theme4', '||NA||||'),
-                ('no argument', '', '||NA||||')]:
-            check('colors: ' + label, colors(args), want)
-        def modes(slot):
-            got = answers(slot, 'getallmodecolors.sh')
-            return got[0].split('"')[1] if got else None
-        check('all mode colors, Colors 2: theme and split per page', modes(3), '4|1|5|0|99|1|||8|1|1|||')
-        check('all mode colors, Colors 1 (result01): M17 first', modes(1), '||4|1|5|0|99|1|||8|1|1|')
-        # the Colors 2 save buttons, as recorded 2026-12-05
-        def themes():
-            with open(tmp + '/themes', 'rb') as f:
-                return f.read()
-        def saves(message):
-            screen.read(0.2)
-            pub.publish('display/nextion-out', message)
-            back = [p for t_, p in screen.read(0.8) if p.startswith(b'result')]
-            return back
-        base = (b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 4 \r\nSplit=1\r\n\t\r\n[YSF]\r\nTheme=4\r\nSplit=1\r\n'
-                b'[NXDN]\r\nTheme=4\r\nSplit=1\r\n[P25]\r\nTheme=5\r\nSplit=1\r\n[D-Star]\r\nTheme=1\r\nSplit=1\r\n'
-                b'[M17]\r\nTheme=2\r\nSplit=1\r\n#####\r\n[Theme0]\r\nColor=Original\r\nCB1=2047\r\nCT1=0\r\nCB2=0\r\nCT2=2047\r\n'
-                b'[Theme1]\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0')
-        with open(tmp + '/themes', 'wb') as f:
-            f.write(base)
-        folder = b'sudo /usr/local/etc/Nextion_Support/'
-        check('save modes: nothing sent back', saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2'), [])
-        check('save modes: the same themes leave the file alone', themes(), base)
-        saves(b'\xf0' + folder + b'setmodesplit.sh 1 0 1 1 1 1 1')
-        want = base.replace(b' Theme = 4 \r\nSplit=1', b' Theme = 4 \r\nSplit=0')
-        check('save splits: only the DMR split changes', themes(), want)
-        saves(b'\xf0' + folder + b'setmodeset.sh 0 12 4 4 5 1 3')
-        want = (want.replace(b'[MMDVM]\r\nTheme=4', b'[MMDVM]\r\nTheme=0').replace(b' Theme = 4 ', b' Theme = 12 ')
-                .replace(b'[M17]\r\nTheme=2', b'[M17]\r\nTheme=3'))
-        check('save modes: themes of three pages, longer and shorter', themes(), want)
-        saves(b'\xf1' + folder + b'setcolorset.sh 0 34580 0 0 2047')
-        want = want.replace(b'CB1=2047\r\nCT1=0', b'CB1=34580\r\nCT1=0')
-        check('save a color set, as the screen sends it', themes(), want)
-        saves(b'\xf1' + folder + b'setcolorset.sh 1 7 8 9 10')
-        want = want.replace(b'CB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0', b'CB1=7\r\nCT1=8\r\nCB2=9\r\nCT2=10')
-        check('save a color set: the last line has no line end', themes(), want)
-        check('the saved set is what is read back', colors(' 0'), '0||NA|34580|0|0|2047')
-        for label, sent in [('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
-                            ('not a split', b'setmodesplit.sh 1 2 1 1 1 1 1'), ('not a color', b'setcolorset.sh 0 70000 0 0 0'),
-                            ('not a number', b'setcolorset.sh 0 1;reboot 0 0 0'), ('no arguments', b'setcolorset.sh '),
-                            ('a set the file lacks', b'setcolorset.sh 9 1 2 3 4')]:
-            saves(b'\xf1' + folder + sent)
-            check('not saved: ' + label, themes(), want)
-        log.flush()
-        said = open(tmp + '/log', errors='replace').read()
-        check('log: saved, refused and missing lines', [s in said for s in ('setcolorset: saved', 'setmodeset: nothing to change',
-              'ignored: setmodeset (arguments not understood)', 'setcolorset: 4 of 4 values have no line')], [True] * 4)
-        os.remove(tmp + '/themes')
-        saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2')
-        check('save without a color file: none is made', os.path.exists(tmp + '/themes'), False)
-        check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
-        check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
+        check('getDMRnetwork from the retained message', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
+        check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="113.0   45.0"'])
+        check('getlhtime before any call', answers(5, 'getlhtime.sh', wait=2.0), ['result05.txt="--:--/0.0|NA"'])
+        reply = [p.decode() for t, p in (pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh')) or screen.read(1.2))]
+        check('an answer is result, status.val=25, click S0,1',
+              [r for r in reply if not r.startswith('MMDVM.') and r != 'click S0,1' or r == 'click S0,1'][:1] and
+              ('status.val=25' in reply and 'result09.txt="DMR TGIF GW:2"' in reply), True)
 
-        # the Modes page: MMDVM-Host.ini is read at each request
-        def one(slot, script):
-            got = answers(slot, script)
-            return got[0].split('"')[1] if got else None
-        check('modes: no file, every field empty', (one(1, 'getallmodes.sh '), one(2, 'getallmodehang.sh ')), ('|' * 6, '|' * 11))
-        with open(tmp + '/host.ini', 'wb') as f:
-            f.write(b'[General]\nEnable=1\n[DMR]\nEnable=1\nModeHang=10\n[D-Star]\nEnable = 0\n[System Fusion]\nEnable=2\n'
-                    b'[P25]\nEnable=0\nModeHang=5\n[POCSAG]\nEnable=0\n[DMR Network]\nEnable=1\nModeHang=10\n'
-                    b'[NXDN Network]\nModeHang=abc\n[M17 Network]\nModeHang=7\n')
-        check('modes: Enable of seven modes, 0 or 1, empty otherwise', one(1, 'getallmodes.sh '), '1|0||0||0|')
-        check('modes: ModeHang of twelve sections, numbers only', one(2, 'getallmodehang.sh '), '||10|10|||5|||||7')
-        check('modes: asked from the Hang page too (no trailing space)', one(1, 'getallmodes.sh'), '1|0||0||0|')
-        os.remove(tmp + '/host.ini')
-        check('modes: the file gone again', one(1, 'getallmodes.sh '), '|' * 6)
+        if wanted('calls'):
+            pub.publish('dmr-gateway/keyup', '{"keyup":{"id":3,"name":"Mnet","slot":2,"src_id":1,"dst_id":15031665,"net_dst_id":31665,"group":true}}')
+            time.sleep(0.5)
+            check('a key-up changes the network', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR MNET GW:3"'])
+            pub.publish('dmr-gateway/network', '{"network":{"locked":false}}', retain=True)
+            time.sleep(0.5)
+            check('lock off gives NA', answers(9, 'getDMRnetwork.sh'), ['result09.txt="NA|NA|NA"'])
 
-        # the Auxiliary Menu pages
-        os.mkdir(tmp + '/bin')
-        for name, line in (('MMDVM-Host', 'MMDVM-Host version 20261028 git #456ecdf'), ('DMRGateway', 'DMRGateway version 20261028-RD git #0000000'),
-                           ('MMDVM-Display', 'MMDVM-Display version 20260828 git #4964375')):
-            with open(tmp + '/bin/' + name, 'w') as f:
-                f.write('#!/bin/sh\necho "%s"\n' % line)
-            os.chmod(tmp + '/bin/' + name, 0o755)
-        with open(tmp + '/host.ini', 'wb') as f:
-            f.write(b'[General]\nCallsign=W9SYS\nId=2999777\nDuplex=0\n[Modem]\nRXOffset=-50\nTXOffset=-50\nRXFrequency=445000000\n'
-                    b'TXFrequency=445000000\n[DMR]\nWhiteList=1,2\n[DMR Network]\nGatewayAddress=127.0.0.1\nPassword="se|cret"\n')
-        with open(tmp + '/gateway.ini', 'wb') as f:
-            f.write(b'[DMR Network 1]\nEnabled=1\nName=BM_3103\nAddress=bm.example.net\n[DMR Network 2]\nEnabled=0\nName=TGIF_Network\nAddress=tgif.network\n'
-                    b'[DMR Network 3]\nEnabled=x\nName=Mnet"x\n')
-        with open(tmp + '/display.ini', 'wb') as f:
-            f.write(b'[Nextion]\nBrightness=50\nIdleBrightness=20\n')
-        with open(tmp + '/os-release', 'w') as f:
-            f.write('NAME="Alpine Linux"\nID=alpine\n')
-        with open(tmp + '/pistar-release', 'w') as f:
-            f.write('Pi-Star OS\nBuild Date: 2026-12-06\nVersion: 2026.12.06.1\nAlpine Version: 3.23\n')
-        with open(tmp + '/cpuinfo', 'w') as f:
-            f.write('processor\t: 0\nBogoMIPS\t: 108.00\nModel\t\t: Raspberry Pi 4 Model B Rev 1.5\n')
-        with open(tmp + '/meminfo', 'w') as f:
-            f.write('MemTotal:         938756 kB\nMemFree:          754880 kB\nMemAvailable:     841352 kB\n')
-        check('getgate 0: gateway flag, host address, whitelist', one(1, 'getgate.sh 0'), '1|127.0.0.1|1,2')
-        check('getgate 1: networks enabled', one(1, 'getgate.sh 1'), '1|1|0||||')
-        check('getgate 2: network addresses', one(2, 'getgate.sh 2'), '1|bm.example.net|tgif.network||||')
-        check('getgate 3: network names, bad characters dropped', one(3, 'getgate.sh 3'), '1|BM_3103|TGIF_Network|Mnetx|||')
-        check('getgate with no or an odd argument: not answered', (answers(1, 'getgate.sh '), answers(1, 'getgate.sh 7'), answers(1, 'getgate.sh 0 1')), ([], [], []))
-        check('getsystem', one(1, 'getsystem.sh'), '-50|-50|445000000|445000000|2999777|W9SYS|0')
-        with open(tmp + '/host.ini', 'ab') as f:
-            f.write(b'[Info]\nRXFrequency=146520000\nTXFrequency=146520000\n')
-        check('getsystem: the Pi-Star 4 layout (frequencies in [Info]) is used when there is one', one(1, 'getsystem.sh'), '-50|-50|146520000|146520000|2999777|W9SYS|0')
-        check('getpiprofile, with the password the page shows and corrects', one(1, 'getpiprofile.sh'), '0|Current|-50|-50|146520000|146520000||1,2|secret')
-        check('getnextion: no driver section, brightness from the display file', one(1, 'getnextion.sh'), '||||50|20|')
-        check('getversions: host, gateway and display, \\r between version and git', one(2, 'getversions.sh'), '20261028\\r#456ecdf|20261028-RD\\r#0000000|20260828')
-        check('getinfo', one(1, 'getinfo.sh'), 'Alpine Linux|2026.12.06.1|Raspberry Pi 4 Model B Rev 1.5|MemTotal:938756kB|MemAvailable:841352kB|AlpineVersion:3.23')
-        with open(tmp + '/wpa.conf', 'w') as f:
-            f.write('ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\ncountry=EN\n'
-                    'network={\n\tssid="HomeNet"\n\t#psk="hunter2pw"\n\tpsk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\tpriority=1\n}\n'
-                    'network={\n\tssid="Shop Net"\n\tpsk="plainpass"\n\tid_str="shop"\n\tpriority=3\n}\n')
-        with open(tmp + '/scan.sh', 'w') as f:
-            f.write('#!/bin/sh\n')
-            f.write('m=$(cat %s/scanmode 2>/dev/null)\n' % tmp)
-            f.write('if [ "$m" = slow ]; then echo slow2 > %s/scanmode; echo "Signal level=-60 dBm"; echo \'ESSID:"Only"\'; exit; fi\n' % tmp)
-            f.write('if [ "$m" = slow2 ]; then for x in "-70 Weak" "-40 Strong" "-60 Only"; do set -- $x; echo "Signal level=$1 dBm"; echo "ESSID:\\"$2\\""; done; exit; fi\n')
-            for i in range(1, 12):
-                f.write('echo \'                    ESSID:"Net%d"\'\n' % i)
-            f.write('echo \'                    ESSID:"Net1"\'\necho \'                    ESSID:"\\x00\\x00"\'\necho \'                    ESSID:""\'\n')
-        os.chmod(tmp + '/scan.sh', 0o755)
-        check('getallwifi: SSIDs, priorities, ID strings of the network blocks', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
-        check('getwifiprofile 0: the plain password from the comment, not the hash', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|hunter2pw|1|')
-        check('getwifiprofile 1: a plain psk, an ID string', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
-        check('getwifiprofile 4: an empty slot', one(2, 'getwifiprofile.sh 4'), '4||||')
-        check('getwifiprofile: bad or missing numbers not answered', (answers(2, 'getwifiprofile.sh '), answers(2, 'getwifiprofile.sh 5'), answers(2, 'getwifiprofile.sh 0 1')), ([], [], []))
-        check('getwifilist 1: nine names, no repeats, none hidden', one(1, 'getwifilist.sh 1 '), 'Net1|Net2|Net3|Net4|Net5|Net6|Net7|Net8|Net9')
-        check('getwifilist 2: the rest', one(1, 'getwifilist.sh 2'), 'Net10|Net11|||||||')
-        with open(tmp + '/scanmode', 'w') as f:
-            f.write('slow')
-        check('getwifilist: a first read of one network is read again, strongest first', one(1, 'getwifilist.sh 1 '), 'Strong|Only|Weak||||||')
-        os.remove(tmp + '/scanmode')
-        check('getwifilist: another page not answered', answers(1, 'getwifilist.sh 3'), [])
-        said = open(tmp + '/log').read()
-        check('log: no Wi-Fi password or network name', ('hunter2pw' in said, 'plainpass' in said, 'HomeNet' in said, 'Net5' in said), (False, False, False, False))
-        check('log: no password, callsign or ID from getpiprofile and getsystem', ('secret' in said, 'W9SYS' in said, '2999777' in said), (False, False, False))
-        check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2,"duration":1.08,"rssi":{"ave":-50,"max":-47,"min":-60},"slot":2}}')
+            time.sleep(0.5)
+            # the screen holds its updates for about 0.5 s after asking: nothing may arrive in that window
+            pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
+            early = [p for t, p in screen.read(0.7) if p.startswith(b'result')]
+            late = [p for t, p in screen.read(1.3)]
+            check('getlhtime is held back 0.7 s or more, then sent with status and click',
+                  (early, any(p.startswith(b'result05') for p in late), b'status.val=25' in late), ([], True, True))
+            pub.publish('display/nextion-out', request(5, 'getlhtime.sh'))
+            pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
+            order = [p.split(b'.')[0] for t, p in screen.read(2.0) if p.startswith(b'result')]
+            check('a request arriving during the delay is answered first', order, [b'result09', b'result05'])
+            a = answers(5, 'getlhtime.sh', wait=2.0)
+            check('getlhtime after a DMR call', bool(a) and re.fullmatch(r'result05\.txt="\d\d:\d\d/1\.1\|DMR"', a[0]) is not None, True)
+            pub.publish('host/json', '{"DMR":{"action":"start","dst_id":1}}')
+            pub.publish('host/json', '{"RSSI":{"value":-47}}')
+            pub.publish('host/json', 'not json')
+            time.sleep(0.5)
+
+            check('getlhd before any call',
+                  [a for a in answers(1, 'getlhd.sh')], ['result01.txt="na|na|na|Heard|Data|Available|No Last"'])
+            rf = '{"DMR":{"action":"start","dst_id":14000215,"group":"yes","slot":2,"source":"rf","src_id":1000001,"src_info":"N0AAA"}}'
+            pub.publish('host/json', rf)
+            pub.publish('host/json', '{"RSSI":{"value":-47}}')
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.2756,"duration":1.08,"rssi":{"ave":-53,"max":-47,"min":-90},"slot":2}}')
+            time.sleep(0.5)
+            a = answers(1, 'getlhd.sh')
+            check('getlhd after an RF call', bool(a) and re.fullmatch(r'result01\.txt="\d{4}-\d\d-\d\d\|\d\d:\d\d\|DMR\|N0AAA\|Sam\|Leeds, New Mexico, USA\|14000215\|N/A\|0\.3%"', a[0]) is not None, True)
+            pub.publish('host/json', '{"DMR":{"action":"start","dst_id":14009990,"group":"yes","slot":2,"source":"network","src_id":9990,"src_info":"9990"}}')
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":10.2,"loss":1.6,"slot":2}}')
+            time.sleep(0.5)
+            a = answers(1, 'getlhd.sh')
+            check('getlhd after a network call from an unknown ID', bool(a) and re.fullmatch(r'result01\.txt="[\d-]+\|\d\d:\d\d\|DMR\|9990\|\|N/A\|14009990\|2%\|0\.0%"', a[0]) is not None, True)
+            pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":1,"source":"network","src_id":1000003,"src_info":""}}')
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"loss":0.0,"slot":1}}')
+            time.sleep(0.5)
+            a = answers(1, 'getlhd.sh')
+            check('getlhd: no src_info, call and name come from the ID file (slot 1)', bool(a) and '|N0CALL|Nobody|N/A|9|0%|0.0%' in a[0], True)
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":2.0,"slot":2}}')   # an end with no start
+            time.sleep(0.5)
+            a2 = answers(1, 'getlhd.sh')
+            check('an end with no start leaves the last call alone', a2, a)
+            # the last-8 pages: four callers each, newest first, one entry per callsign
+            a = answers(2, 'getLH8.sh 0')
+            check('getLH8 page 0: newest first, one entry per call', len(a) == 1 and re.fullmatch(
+                r'result02\.txt="\d\d:\d\d:\d\d DMR N0CALL Nobody \|\d\d:\d\d:\d\d DMR 9990 NoName \|\d\d:\d\d:\d\d DMR N0AAA Sam New Mexico USA \|"', a[0]) is not None, True)
+            for i, call in enumerate(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9']):
+                pub.publish('host/json', '{"DMR":{"action":"start","dst_id":9,"group":"yes","slot":2,"source":"network","src_id":%d,"src_info":"%s"}}' % (100 + i, call))
+                pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":1.0,"loss":0.0,"slot":2}}')
+            time.sleep(0.5)
+            p0, p1, p2, p3 = [answers(2, 'getLH8.sh %d' % n)[0] for n in range(4)]
+            check('getLH8 pages hold 4 each, newest first; an empty page is a lone |', (p0.count('|'), p0.split()[2], p1.count('|'), p2.count('|'), p3.count('|')), (4, 'A9', 4, 4, 1))
+            check('getLH8 page 4 and a bad page are not answered', answers(2, 'getLH8.sh 4') + answers(2, 'getLH8.sh 1;2'), [])
+            a = answers(1, 'getlhd.sh')
+            check('getlhd is the latest call', bool(a) and '|DMR|A9|NoName|' not in a[0] and '|DMR|A9||' in a[0], True)
+            pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14030093,"group":"yes","slot":2,"source":"network","src_id":3155780,"src_info":"KD8UJS"}}')
+            pub.publish('host/json', '{"Text":{"mode":"DMR","slot":2,"value":"KD8UJS Jonesville, MI MMDVM"}}')
+            pub.publish('host/json', '{"DMR":{"action":"end","ber":0.0,"duration":35.7,"loss":0.0,"slot":2}}')
+            time.sleep(0.5)
+            a = answers(1, 'getlhd.sh')
+            check('a call joined part-way (late_entry) is recorded', bool(a) and '|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|0.0%' in a[0], True)
+            check('and it heads the last-8 list', answers(2, 'getLH8.sh 0')[0].split('"')[1].split()[2], 'KD8UJS')
+
+            def detail(args):
+                got = answers(1, 'getLH1.sh' + args)
+                return re.sub(r'\d{4}-\d\d-\d\d\|\d\d:\d\d', 'WHEN', got[0]) if got else None
+
+            kd = 'result01.txt="WHEN|DMR|KD8UJS|Al|Jonesville, USA|14030093|0%|35.7"'
+            check('getLH1: a caller heard, in detail with the duration', detail(' KD8UJS'), kd)
+            check('getLH1: trailing spaces are trimmed', detail(' KD8UJS   '), kd)
+            check('getLH1 without a callsign: the latest caller', detail(''), kd)
+            check('getLH1: an RF call has no loss', detail(' N0AAA'), 'result01.txt="WHEN|DMR|N0AAA|Sam|Leeds, New Mexico, USA|14000215|N/A|1.1"')
+            check('getLH1: not heard, found in the list by the part before "/"', detail(' N0ZZZ/Joe'), 'result01.txt="na|na|na|N0ZZZ/Joe|Jos?|Can|na|na|na"')
+            check('getLH1: unknown callsign', detail(' X9XXX'), 'result01.txt="na|na|na|X9XXX||N/A|na|na|na"')
+            check('no answer: "/" outside getLH1, or shell characters in it', answers(2, 'getLH8.sh /0') + answers(1, 'getLH1.sh A;reboot') + answers(1, 'getLH1.sh $(id)'), [])
+            pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14009050,"group":"yes","slot":2,"source":"network","src_id":3101210,"src_info":"W4END"}}')
+            pub.publish('host/json', '{"DMR":{"action":"lost","ber":0.0,"duration":11.46,"loss":12.6,"slot":2}}')
+            time.sleep(0.5)
+            a = answers(1, 'getlhd.sh')
+            check('a lost call is recorded with its loss', bool(a) and '|DMR|W4END||N/A|14009050|13%|0.0%' in a[0], True)
+            for label, number, command, prefix in [
+                    ('restartMMDVM is never answered', 5, 'restartMMDVM.sh', b'\xf1'),
+                    ('a command with shell characters', 9, 'getDMRnetwork.sh; reboot', b'\xf1'),
+                    ('a command with a path trick', 9, '../../../bin/sh', b'\xf1'),
+                    ('no reply wanted (F0)', 9, 'getDMRnetwork.sh', b'\xf0'),
+                    ('reply number 0', 0, 'getDMRnetwork.sh', b'\xf1'),
+                    ('reply number 40', 40, 'getDMRnetwork.sh', b'\xf1')]:
+                check('no answer: ' + label, answers(number, command, prefix=prefix), [])
+            def raw(text):
+                screen.read(0.2)
+                pub.publish('display/nextion-out', b'\xf1\x09' + text)
+                return [p for t_, p in screen.read(1.0) if p.startswith(b'result09')]
+
+            usual = raw(b'sudo /usr/local/etc/Nextion_Support/getDMRnetwork.sh')
+            # the forms found in the 2026-12-04 screen file, and near relatives
+            for label, text in [
+                    ('new folder', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                    ('sudo twice', b'sudo sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                    ('leading space', b' sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                    ('misspelled folder', b'sudo /home/pi-star/TGIFSpotrt/getDMRnetwork.sh'),
+                    ('no sudo', b'/home/pi-star/TGIFSpot/getDMRnetwork.sh'),
+                    ('trailing space', b'sudo /home/pi-star/TGIFSpot/getDMRnetwork.sh ')]:
+                got = raw(text)
+                check('screen form accepted: ' + label, (len(got), got == usual), (1, True))
+            for label, text in [
+                    ('no folder at all', b'sudo getDMRnetwork.sh'),
+                    ('another program first', b'sudo /bin/sh /x/getDMRnetwork.sh'),
+                    ('shell characters in the folder', b'sudo /x;reboot/getDMRnetwork.sh'),
+                    ('.sh followed by more', b'sudo /x/getDMRnetwork.shx')]:
+                check('not accepted: ' + label, raw(text), [])
+            # what is not supported is named in the log, without its arguments
+            screen.read(0.3)
+            for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/savewifiprofile.sh 1 HomeNet s3cretpw 90',
+                         b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi.sh  ',     # as recorded 2026-12-01
+                         b'\xf1 /home/pi-star/TGIFSpot/setsystem.sh s3cretpw',
+                         request(2, 'savewifistr.sh s3cretpw;x'),
+                         b'\xf0sudo mount -o remount,rw /'):
+                pub.publish('display/nextion-out', sent)
+            check('unsupported commands: nothing sent to the screen',
+                  [p for t_, p in screen.read(1.5) if p.startswith(b'result')], [])
+            log.flush()
+            said = open(tmp + '/log', errors='replace').read()
+            for line in ('ignored: savewifiprofile (no answer expected)', 'ignored: setwifi (no answer expected)',
+                         'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
+                check('log: ' + line, line in said, True)
+            check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
+        if wanted('colors'):
+            # page colors: the file is read at each request
+            def colors(args):
+                got = answers(3, 'getcolorset.sh' + args)
+                return got[0].split('"')[1] if got else None
+            check('colors: no file, an empty answer', colors(' 0 MMDVM '), '||NA||||')
+            with open(tmp + '/themes', 'wb') as f:
+                f.write(b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 5 \r\nSplit=0\r\n\t\r\n[D-Star]\r\nTheme=1\r\n'
+                        b'[YSF]\r\nTheme=99\r\nSplit=1\r\n[P25]\r\nTheme=8\r\nSplit=1\r\n'
+                        b'[Theme1]\r\nColor=Black\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0\r\n'
+                        b'[Theme4]\r\nColor=Blue\r\nCB1=2047\r\nCT1=14\r\nCB2=14\r\nCT2=2047\r\n'
+                        b'[Theme5]\r\nCB1=63488\r\nCT1=65504\r\nCB2=65504\r\nCT2=63588\r\n'
+                        b'[Theme8]\r\nCB1=70000\r\nCT1=1"x\r\nCB2=31\r\n')
+            for label, args, want in [
+                    ('the idle page, as the screen sends it', ' 0 MMDVM ', '4|1|NA|2047|14|14|2047'),
+                    ('the DMR page, spaces around =', ' 0 DMR ', '5|0|NA|63488|65504|65504|63588'),
+                    ('D-Star, no Split', ' 0 D-Star', '1||NA|0|65535|65535|0'),
+                    ('a theme by number', ' 4', '4||NA|2047|14|14|2047'),
+                    ('a theme the file lacks', ' 0 YSF', '99|1|NA||||'),
+                    ('values that are not colors are left out', ' 0 P25', '8|1|NA|||31|'),
+                    ('a page the file lacks', ' 0 M17', '||NA||||'),
+                    ('an unknown page', ' 4 Theme4', '||NA||||'),
+                    ('no argument', '', '||NA||||')]:
+                check('colors: ' + label, colors(args), want)
+            def modes(slot):
+                got = answers(slot, 'getallmodecolors.sh')
+                return got[0].split('"')[1] if got else None
+            check('all mode colors, Colors 2: theme and split per page', modes(3), '4|1|5|0|99|1|||8|1|1|||')
+            check('all mode colors, Colors 1 (result01): M17 first', modes(1), '||4|1|5|0|99|1|||8|1|1|')
+            # the Colors 2 save buttons, as recorded 2026-12-05
+            def themes():
+                with open(tmp + '/themes', 'rb') as f:
+                    return f.read()
+            def saves(message):
+                screen.read(0.2)
+                pub.publish('display/nextion-out', message)
+                back = [p for t_, p in screen.read(0.8) if p.startswith(b'result')]
+                return back
+            base = (b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 4 \r\nSplit=1\r\n\t\r\n[YSF]\r\nTheme=4\r\nSplit=1\r\n'
+                    b'[NXDN]\r\nTheme=4\r\nSplit=1\r\n[P25]\r\nTheme=5\r\nSplit=1\r\n[D-Star]\r\nTheme=1\r\nSplit=1\r\n'
+                    b'[M17]\r\nTheme=2\r\nSplit=1\r\n#####\r\n[Theme0]\r\nColor=Original\r\nCB1=2047\r\nCT1=0\r\nCB2=0\r\nCT2=2047\r\n'
+                    b'[Theme1]\r\nCB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0')
+            with open(tmp + '/themes', 'wb') as f:
+                f.write(base)
+            folder = b'sudo /usr/local/etc/Nextion_Support/'
+            check('save modes: nothing sent back', saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2'), [])
+            check('save modes: the same themes leave the file alone', themes(), base)
+            saves(b'\xf0' + folder + b'setmodesplit.sh 1 0 1 1 1 1 1')
+            want = base.replace(b' Theme = 4 \r\nSplit=1', b' Theme = 4 \r\nSplit=0')
+            check('save splits: only the DMR split changes', themes(), want)
+            saves(b'\xf0' + folder + b'setmodeset.sh 0 12 4 4 5 1 3')
+            want = (want.replace(b'[MMDVM]\r\nTheme=4', b'[MMDVM]\r\nTheme=0').replace(b' Theme = 4 ', b' Theme = 12 ')
+                    .replace(b'[M17]\r\nTheme=2', b'[M17]\r\nTheme=3'))
+            check('save modes: themes of three pages, longer and shorter', themes(), want)
+            saves(b'\xf1' + folder + b'setcolorset.sh 0 34580 0 0 2047')
+            want = want.replace(b'CB1=2047\r\nCT1=0', b'CB1=34580\r\nCT1=0')
+            check('save a color set, as the screen sends it', themes(), want)
+            saves(b'\xf1' + folder + b'setcolorset.sh 1 7 8 9 10')
+            want = want.replace(b'CB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0', b'CB1=7\r\nCT1=8\r\nCB2=9\r\nCT2=10')
+            check('save a color set: the last line has no line end', themes(), want)
+            check('the saved set is what is read back', colors(' 0'), '0||NA|34580|0|0|2047')
+            for label, sent in [('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
+                                ('not a split', b'setmodesplit.sh 1 2 1 1 1 1 1'), ('not a color', b'setcolorset.sh 0 70000 0 0 0'),
+                                ('not a number', b'setcolorset.sh 0 1;reboot 0 0 0'), ('no arguments', b'setcolorset.sh '),
+                                ('a set the file lacks', b'setcolorset.sh 9 1 2 3 4')]:
+                saves(b'\xf1' + folder + sent)
+                check('not saved: ' + label, themes(), want)
+            log.flush()
+            said = open(tmp + '/log', errors='replace').read()
+            check('log: saved, refused and missing lines', [s in said for s in ('setcolorset: saved', 'setmodeset: nothing to change',
+                  'ignored: setmodeset (arguments not understood)', 'setcolorset: 4 of 4 values have no line')], [True] * 4)
+            os.remove(tmp + '/themes')
+            saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2')
+            check('save without a color file: none is made', os.path.exists(tmp + '/themes'), False)
+            check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
+            check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
+
+        if wanted('modes'):
+            # the Modes page: MMDVM-Host.ini is read at each request
+            check('modes: no file, every field empty', (one(1, 'getallmodes.sh '), one(2, 'getallmodehang.sh ')), ('|' * 6, '|' * 11))
+            with open(tmp + '/host.ini', 'wb') as f:
+                f.write(b'[General]\nEnable=1\n[DMR]\nEnable=1\nModeHang=10\n[D-Star]\nEnable = 0\n[System Fusion]\nEnable=2\n'
+                        b'[P25]\nEnable=0\nModeHang=5\n[POCSAG]\nEnable=0\n[DMR Network]\nEnable=1\nModeHang=10\n'
+                        b'[NXDN Network]\nModeHang=abc\n[M17 Network]\nModeHang=7\n')
+            check('modes: Enable of seven modes, 0 or 1, empty otherwise', one(1, 'getallmodes.sh '), '1|0||0||0|')
+            check('modes: ModeHang of twelve sections, numbers only', one(2, 'getallmodehang.sh '), '||10|10|||5|||||7')
+            check('modes: asked from the Hang page too (no trailing space)', one(1, 'getallmodes.sh'), '1|0||0||0|')
+            os.remove(tmp + '/host.ini')
+            check('modes: the file gone again', one(1, 'getallmodes.sh '), '|' * 6)
+
+        if wanted('menu'):
+            # the Auxiliary Menu pages
+            os.mkdir(tmp + '/bin')
+            for name, line in (('MMDVM-Host', 'MMDVM-Host version 20261028 git #456ecdf'), ('DMRGateway', 'DMRGateway version 20261028-RD git #0000000'),
+                               ('MMDVM-Display', 'MMDVM-Display version 20260828 git #4964375')):
+                with open(tmp + '/bin/' + name, 'w') as f:
+                    f.write('#!/bin/sh\necho "%s"\n' % line)
+                os.chmod(tmp + '/bin/' + name, 0o755)
+            with open(tmp + '/host.ini', 'wb') as f:
+                f.write(b'[General]\nCallsign=W9SYS\nId=2999777\nDuplex=0\n[Modem]\nRXOffset=-50\nTXOffset=-50\nRXFrequency=445000000\n'
+                        b'TXFrequency=445000000\n[DMR]\nWhiteList=1,2\n[DMR Network]\nGatewayAddress=127.0.0.1\nPassword="se|cret"\n')
+            with open(tmp + '/gateway.ini', 'wb') as f:
+                f.write(b'[DMR Network 1]\nEnabled=1\nName=BM_3103\nAddress=bm.example.net\n[DMR Network 2]\nEnabled=0\nName=TGIF_Network\nAddress=tgif.network\n'
+                        b'[DMR Network 3]\nEnabled=x\nName=Mnet"x\n')
+            with open(tmp + '/display.ini', 'wb') as f:
+                f.write(b'[Nextion]\nBrightness=50\nIdleBrightness=20\n')
+            with open(tmp + '/os-release', 'w') as f:
+                f.write('NAME="Alpine Linux"\nID=alpine\n')
+            with open(tmp + '/pistar-release', 'w') as f:
+                f.write('Pi-Star OS\nBuild Date: 2026-12-06\nVersion: 2026.12.06.1\nAlpine Version: 3.23\n')
+            with open(tmp + '/cpuinfo', 'w') as f:
+                f.write('processor\t: 0\nBogoMIPS\t: 108.00\nModel\t\t: Raspberry Pi 4 Model B Rev 1.5\n')
+            with open(tmp + '/meminfo', 'w') as f:
+                f.write('MemTotal:         938756 kB\nMemFree:          754880 kB\nMemAvailable:     841352 kB\n')
+            check('getgate 0: gateway flag, host address, whitelist', one(1, 'getgate.sh 0'), '1|127.0.0.1|1,2')
+            check('getgate 1: networks enabled', one(1, 'getgate.sh 1'), '1|1|0||||')
+            check('getgate 2: network addresses', one(2, 'getgate.sh 2'), '1|bm.example.net|tgif.network||||')
+            check('getgate 3: network names, bad characters dropped', one(3, 'getgate.sh 3'), '1|BM_3103|TGIF_Network|Mnetx|||')
+            check('getgate with no or an odd argument: not answered', (answers(1, 'getgate.sh '), answers(1, 'getgate.sh 7'), answers(1, 'getgate.sh 0 1')), ([], [], []))
+            check('getsystem', one(1, 'getsystem.sh'), '-50|-50|445000000|445000000|2999777|W9SYS|0')
+            with open(tmp + '/host.ini', 'ab') as f:
+                f.write(b'[Info]\nRXFrequency=146520000\nTXFrequency=146520000\n')
+            check('getsystem: the Pi-Star 4 layout (frequencies in [Info]) is used when there is one', one(1, 'getsystem.sh'), '-50|-50|146520000|146520000|2999777|W9SYS|0')
+            check('getpiprofile, with the password the page shows and corrects', one(1, 'getpiprofile.sh'), '0|Current|-50|-50|146520000|146520000||1,2|secret')
+            check('getnextion: no driver section, brightness from the display file', one(1, 'getnextion.sh'), '||||50|20|')
+            check('getversions: host, gateway and display, \\r between version and git', one(2, 'getversions.sh'), '20261028\\r#456ecdf|20261028-RD\\r#0000000|20260828')
+            check('getinfo', one(1, 'getinfo.sh'), 'Alpine Linux|2026.12.06.1|Raspberry Pi 4 Model B Rev 1.5|MemTotal:938756kB|MemAvailable:841352kB|AlpineVersion:3.23')
+            log.flush()
+            said = open(tmp + '/log', errors='replace').read()
+            check('log: no password, callsign or ID from getpiprofile and getsystem', ('secret' in said, 'W9SYS' in said, '2999777' in said), (False, False, False))
+            check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
+        if wanted('wifi'):
+            with open(tmp + '/wpa.conf', 'w') as f:
+                f.write('ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\ncountry=EN\n'
+                        'network={\n\tssid="HomeNet"\n\t#psk="hunter2pw"\n\tpsk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\tpriority=1\n}\n'
+                        'network={\n\tssid="Shop Net"\n\tpsk="plainpass"\n\tid_str="shop"\n\tpriority=3\n}\n')
+            with open(tmp + '/scan.sh', 'w') as f:
+                f.write('#!/bin/sh\n')
+                f.write('m=$(cat %s/scanmode 2>/dev/null)\n' % tmp)
+                f.write('if [ "$m" = slow ]; then echo slow2 > %s/scanmode; echo "Signal level=-60 dBm"; echo \'ESSID:"Only"\'; exit; fi\n' % tmp)
+                f.write('if [ "$m" = slow2 ]; then for x in "-70 Weak" "-40 Strong" "-60 Only"; do set -- $x; echo "Signal level=$1 dBm"; echo "ESSID:\\"$2\\""; done; exit; fi\n')
+                for i in range(1, 12):
+                    f.write('echo \'                    ESSID:"Net%d"\'\n' % i)
+                f.write('echo \'                    ESSID:"Net1"\'\necho \'                    ESSID:"\\x00\\x00"\'\necho \'                    ESSID:""\'\n')
+            os.chmod(tmp + '/scan.sh', 0o755)
+            check('getallwifi: SSIDs, priorities, ID strings of the network blocks', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
+            check('getwifiprofile 0: the plain password from the comment, not the hash', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|hunter2pw|1|')
+            check('getwifiprofile 1: a plain psk, an ID string', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
+            check('getwifiprofile 4: an empty slot', one(2, 'getwifiprofile.sh 4'), '4||||')
+            check('getwifiprofile: bad or missing numbers not answered', (answers(2, 'getwifiprofile.sh '), answers(2, 'getwifiprofile.sh 5'), answers(2, 'getwifiprofile.sh 0 1')), ([], [], []))
+            check('getwifilist 1: nine names, no repeats, none hidden', one(1, 'getwifilist.sh 1 '), 'Net1|Net2|Net3|Net4|Net5|Net6|Net7|Net8|Net9')
+            check('getwifilist 2: the rest', one(1, 'getwifilist.sh 2'), 'Net10|Net11|||||||')
+            with open(tmp + '/scanmode', 'w') as f:
+                f.write('slow')
+            check('getwifilist: a first read of one network is read again, strongest first', one(1, 'getwifilist.sh 1 '), 'Strong|Only|Weak||||||')
+            os.remove(tmp + '/scanmode')
+            check('getwifilist: another page not answered', answers(1, 'getwifilist.sh 3'), [])
+            # after a dashboard save the listener cannot open the file itself: it is read with the command instead
+            os.rename(tmp + '/wpa.conf', tmp + '/wpa.root')
+            with open(tmp + '/readwpa.sh', 'w') as f:
+                f.write('#!/bin/sh\ncat %s/wpa.root\n' % tmp)
+            os.chmod(tmp + '/readwpa.sh', 0o755)
+            check('getallwifi: the file closed to us, read with the command', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
+            check('getwifiprofile: the same', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
+            check('log: nothing about reading while it works', 'cannot be read' in open(tmp + '/log').read(), False)
+            # as the Beta's dashboard writes it: names and keys in hex, readable copies in comments
+            with open(tmp + '/wpa.root', 'w') as f:
+                f.write('network={\n\t#ssid="My Net 2"\n\tssid=4d79204e65742032\n\t#psk="hexnetpw"\n\tpsk=' + '0123456789abcdef' * 4 + '\n\tpriority=2\n}\n')
+            check('getallwifi: a name written in hex is decoded', one(1, 'getallwifi.sh'), 'My Net 2|||||2|||||||||')
+            check('getwifiprofile: with its password from the comment', one(2, 'getwifiprofile.sh 0'), '0|My Net 2|hexnetpw|2|')
+            os.remove(tmp + '/wpa.root')
+            check('getallwifi: neither way works, empty fields', one(1, 'getallwifi.sh'), '||||||||||||||')
+            check('log: and says why', 'the Wi-Fi settings cannot be read' in open(tmp + '/log').read(), True)
+            said = open(tmp + '/log').read()
+            check('log: no Wi-Fi password or network name', ('hunter2pw' in said, 'plainpass' in said, 'HomeNet' in said, 'Net5' in said), (False, False, False, False))
+        if ONLY:
+            print('only %s: the other sections were not run' % ', '.join(sorted(ONLY)))
+            raise Quick
         if QUICK:
             print('quick run: the heartbeat, restart, broker-wait, stuck-screen and Release TG tests were skipped')
             raise Quick

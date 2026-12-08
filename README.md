@@ -229,6 +229,13 @@ trunking.
 ## Changes
 
 ### 2026-12-08
+* Screen support: fixed the Wi-Fi page showing nothing after Wi-Fi was saved on the dashboard, which leaves the
+  Wi-Fi file readable by root only. The installer adds a sudo rule letting the listener read that one file, and
+  the log now says so if it cannot be read.
+* Screen support: network names the dashboard writes in hex are shown as names.
+* Installer: `colors-on` and `colors-off` now refuse to run on anything but Pi-Star OS (Pi-Star 5), like the other
+  installs, so a Pi-Star 4's own color file is never renamed.
+* Listener tests: `NXTEST_ONLY=wifi` (or another section) runs one section.
 * Installer: removed the warning against applying changes on the dashboard. Dashboard saves were checked and keep
   the lock's settings (see Working with the dashboard).
 

@@ -207,6 +207,8 @@ Besides the usual `dmr-gateway/log` text (including `Network lock: now on <name>
 
 ## Working with the dashboard
 
+* Saving on the dashboard keeps the lock's settings. Checked on Pi-Star OS 2026.12.07.1 by saving a network
+  change, a DMR Policy rule and a general setting. Raw mode's `RawMode` and `Select` lines were not part of that check.
 * Changing a network's name or server can change the name: run Change settings again.
 * A network added on the dashboard gets no rules until you run Change settings or write them in DMR Policy.
 * DMR Policy describes the stock gateway: it does not know about the lock.
@@ -225,6 +227,10 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-08
+* Installer: removed the warning against applying changes on the dashboard. Dashboard saves were checked and keep
+  the lock's settings (see Working with the dashboard).
 
 ### 2026-12-06
 * Screen support: the Modes page is filled in (which modes are enabled, and the hang times), read from

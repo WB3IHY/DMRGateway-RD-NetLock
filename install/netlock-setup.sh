@@ -795,7 +795,6 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 	else
 		say "The gateway is running, but not every network logged in."
 	fi
-	say "Do not apply changes on the dashboard before checking they keep these settings."
 }
 
 # New prefixes, raw or start network for the gateway already installed.

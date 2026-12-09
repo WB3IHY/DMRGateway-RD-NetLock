@@ -236,6 +236,8 @@ trunking.
 * Installer: `colors-on` and `colors-off` now refuse to run on anything but Pi-Star OS (Pi-Star 5), like the other
   installs, so a Pi-Star 4's own color file is never renamed.
 * Listener tests: `NXTEST_ONLY=wifi` (or another section) runs one section.
+* Screen support: the stuck-screen recovery now also watches a main page loaded by hand while a call is on (for
+  example going back from the Modes page). Before, that freeze was not noticed.
 * Installer: removed the warning against applying changes on the dashboard. Dashboard saves were checked and keep
   the lock's settings (see Working with the dashboard).
 

@@ -15,8 +15,8 @@ QUICK = bool(os.environ.get('NXTEST_QUICK'))
 
 
 # NXTEST_ONLY=wifi (or several, with commas) runs the start-up checks and those sections only: use it while working on one
-# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu) and wifi.
-SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi')
+# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu), wifi and stuck (the stuck-screen recovery).
+SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi', 'stuck')
 ONLY = set(filter(None, os.environ.get('NXTEST_ONLY', '').split(',')))
 if ONLY - set(SECTIONS):
     sys.exit('NXTEST_ONLY: no section called %s (there are: %s)' % (', '.join(sorted(ONLY - set(SECTIONS))), ', '.join(SECTIONS)))
@@ -146,8 +146,17 @@ def stuck_screen(binary, tmp):
         check('a stray resume later on: nothing', written(2.5), b'')
         idle_page(resumes=False, script='getcrossmodes.sh')
         check("another page's hold (no getlhtime): nothing", written(2.5), b'')
-        mode('DMR'); mode('idle'); time.sleep(4); hold(); asks('getlhtime.sh')
-        check('a hold long after the idle page appeared: nothing', written(2.5), b'')
+        # Phil's freeze of 2026-12-08: Modes page during a call, back to the main page, no change to idle in between
+        mode('DMR'); time.sleep(4); asks('getallmodes.sh '); written(0.5)
+        hold(); asks('getlhtime.sh'); time.sleep(0.5); hold()
+        check('main page loaded by hand during a call, its resume comes: nothing', written(2.5), b'')
+        hold(); asks('getlhtime.sh')
+        check('the same without the resume: asked to resume', written(2.3), RESUME)
+        hold()
+        check('call still on: nothing more', written(4), b'')
+        mode('idle'); time.sleep(4); hold(); asks('gettemp.sh')
+        check('a hold long after the idle page appeared, no getlhtime: nothing', written(2.5), b'')
+        hold()
 
         idle_page(call_after=0.54, resumes=False)
         check('not before 1.5 s', written(0.8), b'')
@@ -689,6 +698,10 @@ def main(binary):
             said = open(tmp + '/log').read()
             check('log: no Wi-Fi password or network name', ('hunter2pw' in said, 'plainpass' in said, 'HomeNet' in said, 'Net5' in said), (False, False, False, False))
         if ONLY:
+            if 'stuck' in ONLY:
+                proc.terminate()                    # the recovery tests start a listener of their own
+                proc.wait(10)
+                stuck_screen(binary, tmp)
             print('only %s: the other sections were not run' % ', '.join(sorted(ONLY)))
             raise Quick
         if QUICK:

@@ -146,6 +146,7 @@ static std::mutex        g_recLock;
 static std::string       g_screen;                            // the screen's serial port, empty: nothing is written to it
 static Clock::time_point g_armed;                             // a hold before this belongs to a page that has just loaded
 static Clock::time_point g_held;                              // when that hold came
+static Clock::time_point g_lastHold;                          // the latest hold or resume, watched or not
 static bool              g_holding = false, g_asked = false;
 static Step              g_step = Step::NONE;
 static Clock::time_point g_stepDue;
@@ -194,7 +195,10 @@ static void screenHoldSeen()
 		g_step = Step::PAGE;
 		g_stepDue = now + PAGE_AFTER;
 		g_stepMode = g_modeCount;
-	} else if (g_holding) {                                   // the page's own resume: all is well
+		return;                                               // a resume: not one to watch
+	}
+	g_lastHold = now;
+	if (g_holding) {                                          // the page's own resume: all is well
 		g_holding = false;
 	} else if (now < g_armed) {
 		g_holding = true;
@@ -208,7 +212,15 @@ static void screenHoldSeen()
 static void screenAskedLastHeardTime()
 {
 	std::lock_guard<std::mutex> lock(g_recLock);
-	if (g_holding && Clock::now() - g_held < ASK_WITHIN)
+	auto now = Clock::now();
+	// Loaded by hand while a call is on (back from a menu page), no change to idle announced it: the hold just before
+	// this request is the one to watch. The page asks between its hold and its resume.
+	if (!g_holding && g_step != Step::ANSWER && now - g_lastHold < ASK_WITHIN) {
+		g_holding = true;
+		g_held = g_lastHold;
+		g_armed = Clock::time_point();
+	}
+	if (g_holding && now - g_held < ASK_WITHIN)
 		g_asked = true;
 }
 

@@ -1263,6 +1263,29 @@ static void noteForm(const Command& c)
 		say("unusual form accepted: \"%s%s.sh\"", c.prefix.c_str(), c.script.c_str());
 }
 
+// A request that looks like a script command but cannot be read (for example "setcolorset.sh6 ..." with no space
+// after the name) is dropped, as Pi-Star 4 would fail it too, but said so once in the log, so a typo in the screen
+// file shows up. Only the first word is shown, never the arguments, which can hold passwords.
+static void noteNotUnderstood(const std::string& text)
+{
+	size_t at = text.find_first_not_of(' ');
+	while (at != std::string::npos && text.compare(at, 5, "sudo ") == 0)
+		at = text.find_first_not_of(' ', at + 5);
+	if (at == std::string::npos || (text.find(".sh") == std::string::npos && text.compare(0, 5, "sudo ") != 0))
+		return;
+	size_t end = text.find(' ', at);
+	std::string word = text.substr(at, end == std::string::npos ? end : end - at);
+	if (word.size() > 80U)
+		word.resize(80U);
+	for (char& ch : word) {
+		if (!::isalnum((unsigned char)ch) && ch != '/' && ch != '_' && ch != '-' && ch != '.')
+			ch = '?';
+	}
+	static std::set<std::string> seen;                     // only the MQTT thread comes here
+	if (seen.size() < 100U && seen.insert(word).second)
+		say("not understood, ignored: \"%s\" (arguments not shown): correct it in the screen file", word.c_str());
+}
+
 // Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
 static bool onButton(const std::string& command)
 {
@@ -1332,8 +1355,13 @@ static void onRequest(const unsigned char* data, int len)
 
 	unsigned int number = data[1];
 	Command parsed;
-	if (number < 1 || number > 31 || !parseCommand(std::string((const char*)data + 2, (size_t)len - 2), parsed))
+	if (number < 1 || number > 31)
 		return;
+	std::string text((const char*)data + 2, (size_t)len - 2);
+	if (!parseCommand(text, parsed)) {
+		noteNotUnderstood(text);
+		return;
+	}
 	const std::string& script = parsed.script;
 	const std::string& args = parsed.args;
 	for (char c : args) {               // nothing but plain words may follow the script name

@@ -241,6 +241,7 @@ trunking.
 ## Changes
 
 ### 2026-12-09
+* A screen command the listener cannot read, such as `setcolorset.sh6 ...` with no space after the script name, is still dropped (Pi-Star 4 would fail it too), but is now named once in `/var/log/nextion-screen.log`: `not understood, ignored: "<first word>"`. Only the first word is logged, never the arguments. Found when a Colors 2 Save did nothing and left no trace. Nothing is accepted that was not accepted before.
 * Screen support: a screen left on the caller page after a call is freed by itself. Seen on the Colors 2 and Links pages:
   the release when one of the screen's own pages is left during a call or its hang time makes MMDVM-Display redraw the call
   page, and the next page's hold can follow within a millisecond, so the "back to idle" is dropped for good. Four seconds after

@@ -567,6 +567,17 @@ def main(binary):
                          'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
                 check('log: ' + line, line in said, True)
             check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
+            # a command that cannot be read is named once in the log (first word only), as with Phil's 2026-12-09 screen
+            for sent in (b'sudo /home/pi-star/TGIFSpot/setcolorset.sh6 30213 0 9900 65535',
+                         b'sudo /home/pi-star/TGIFSpot/setcolorset.sh6 30213 0 9900 65535',
+                         b'sudo /x/setsystem.shx s3cretpw'):
+                raw(sent)
+            log.flush()
+            said = open(tmp + '/log', errors='replace').read()
+            check('log: unreadable command named, once',
+                  (said.count('not understood, ignored: "/home/pi-star/TGIFSpot/setcolorset.sh6"'),
+                   'not understood, ignored: "/x/setsystem.shx"' in said), (1, True))
+            check('log: no arguments of the unreadable ones', ('s3cretpw' in said, '30213' in said), (False, False))
         if wanted('colors'):
             # page colors: the file is read at each request
             def colors(args):

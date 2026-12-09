@@ -140,6 +140,11 @@ def stuck_screen(binary, tmp):
             time.sleep(0.5); hold()
 
     try:
+        # the listener may have been started while the main page was up, which asks only when it loads: not asking
+        # since the start does not make a call page left after the call any less stuck
+        mode('DMR'); asks('getcolorset.sh 0 DMR '); time.sleep(0.3); mode('idle')
+        check('no main page seen since the start: still asked to resume', written(5.5), RESUME)
+        hold(); written(3)
         idle_page()
         check('normal idle page: nothing written to the screen', written(2.5), b'')
         time.sleep(1.5); hold(); asks('gettemp.sh')
@@ -188,6 +193,37 @@ def stuck_screen(binary, tmp):
         check('no answer: asked once', written(5), RESUME)
         idle_page()
         check('and a later normal page is read as normal', written(2.5), b'')
+
+        # The freeze of 2026-12-09: the screen is left on the call page with MMDVM-Display held, and the host goes idle
+        def call_page(name='DMR'):
+            mode(name); time.sleep(0.2); asks('getcolorset.sh 0 %s ' % name)
+
+        call_page(); time.sleep(0.3); mode('idle')
+        check('stuck on the call page after the call: nothing before the grace time', written(3.5), b'')
+        check('then asked to resume', written(1.2), RESUME)
+        hold()
+        check("resumed with the host idle: the main page, straight to the port", written(1.5), PAGE)
+        time.sleep(0.5); hold(); asks('getlhtime.sh'); time.sleep(0.5); hold()
+        check('then the fields', written(3), REFILL)
+        check('and nothing more', written(5), b'')
+
+        call_page(); time.sleep(0.3); mode('idle'); time.sleep(0.8); asks('getcolorset.sh 0 MMDVM ')
+        check('the main page came by itself: nothing', written(5.5), b'')
+
+        call_page(); asks('getallmodes.sh '); written(0.6); mode('idle')
+        check("a page of the screen's own, held on purpose: nothing", written(5.5), b'')
+
+        call_page(); asks('getcolorset.sh 0 '); written(0.6); mode('idle')
+        check('Colors 2 asking with the set alone is one of its own pages: nothing', written(5.5), b'')
+
+        call_page(); time.sleep(0.3); mode('idle'); time.sleep(2); mode('DMR')
+        check('a new call before the grace time: nothing', written(6), b'')
+        mode('idle'); time.sleep(0.5); asks('getlhtime.sh')
+        written(5)
+
+        call_page('YSF'); time.sleep(0.3); mode('idle')
+        check('another mode: asked to resume as well', written(5.0), RESUME)
+        written(5)
         asks('getLH8.sh 0')
         check("Last 8 Heard holds MMDVM-Display off: the answer goes to the screen's port", written(0.5), b'result05.txt="|"\xff\xff\xffclick S0,1\xff\xff\xff')
         asks('getLH1.sh')

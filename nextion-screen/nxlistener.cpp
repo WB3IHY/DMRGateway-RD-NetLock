@@ -147,6 +147,7 @@ static const std::chrono::milliseconds STUCK_AFTER(1500);     // it resumes 0.5 
 static const std::chrono::milliseconds ANSWER_WITHIN(2000);
 static const std::chrono::milliseconds PAGE_AFTER(1000);
 static const std::chrono::milliseconds REFILL_AFTER(3000);    // the page's own hold and resume are over by then
+static const std::chrono::milliseconds IDLE_GRACE(4000);      // the main page asks for its fields within about a second of the host going idle
 
 enum class Step { NONE, ANSWER, PAGE, REFILL };               // the next thing a recovery waits for
 
@@ -158,6 +159,11 @@ static Clock::time_point g_lastHold;                          // the latest hold
 static bool              g_holding = false, g_asked = false;
 static Step              g_step = Step::NONE;
 static Clock::time_point g_stepDue;
+// The page the screen loaded last, as its own requests show: a call page asks getcolorset <set> <PAGE>, the main page does the
+// same with MMDVM and asks for the last-heard time and the network, anything else comes from a page of the screen's own.
+// "" while unknown, then "MMDVM", "OWN" or the call page's name (DMR, YSF, ...).
+static std::string       g_page;
+static Clock::time_point g_idleSince;                         // the host went idle then and the screen has not been checked; none otherwise
 static unsigned int      g_modeCount = 0, g_stepMode = 0;     // changes between idle and not, to notice a new call
 
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -236,8 +242,34 @@ static void modeChanged(bool away)
 {
 	std::lock_guard<std::mutex> lock(g_recLock);
 	g_modeCount++;
-	if (!away)
+	if (!away) {
 		g_armed = Clock::now() + HOLD_WITHIN;
+		g_idleSince = Clock::now();
+	} else {
+		g_idleSince = Clock::time_point();
+	}
+}
+
+// Called for every request the screen makes, with the script's name and its arguments.
+static void screenPageSeen(const std::string& script, const std::string& args)
+{
+	if (script == "gettemp")                                  // its own timer, on more than one page
+		return;
+	std::lock_guard<std::mutex> lock(g_recLock);
+	if (script == "getcolorset") {
+		size_t a = args.find_first_not_of(' ');
+		size_t b = a == std::string::npos ? a : args.find(' ', a);
+		size_t c = b == std::string::npos ? b : args.find_first_not_of(' ', b);
+		if (c == std::string::npos) {
+			g_page = "OWN";                                   // Colors 2 asks with the set alone
+			return;
+		}
+		g_page = args.substr(c, args.find(' ', c) == std::string::npos ? std::string::npos : args.find(' ', c) - c);
+	} else if (script == "getlhtime" || script == "getDMRnetwork" || script == "getlhd") {
+		g_page = "MMDVM";
+	} else {
+		g_page = "OWN";
+	}
 }
 
 static void recover()
@@ -246,6 +278,19 @@ static void recover()
 	if (g_screen.empty())
 		return;
 	auto now = Clock::now();
+	// The host is idle again but the screen is still on a call page and has not asked for the main page: MMDVM-Display's
+	// "back to idle" was dropped because it was held (a page of the screen's own was left during a call, and the next
+	// page's hold arrived just after the release, which had drawn the call page). Seen 2026-12-09. One try for each
+	// return to idle. The screen's own pages are never touched: they ask for something else, so g_page is "OWN".
+	if (g_idleSince != Clock::time_point() && now - g_idleSince >= IDLE_GRACE) {
+		g_idleSince = Clock::time_point();
+		if (!g_callPage && !g_holding && g_step == Step::NONE && !g_page.empty() && g_page != "MMDVM" && g_page != "OWN") {
+			say("screen still on the %s page after the call: asking it to resume", g_page.c_str());
+			toPort("printh 2A FC 00 FF FF FF");
+			g_step = Step::ANSWER;
+			g_stepDue = now + ANSWER_WITHIN;
+		}
+	}
 	if (g_holding && now - g_held >= STUCK_AFTER) {
 		g_holding = false;
 		if (g_asked) {
@@ -1299,6 +1344,7 @@ static void onRequest(const unsigned char* data, int len)
 		}
 	}
 
+	screenPageSeen(script, args);
 	noteForm(parsed);
 	std::string value;
 	if (!answerFor(script, args, value)) {

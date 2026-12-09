@@ -127,6 +127,12 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   after about 1.5 s and has the screen resume, writing to the screen's serial port. This needs the screen on a
   serial port of its own (not through the modem) and the display program's `[Log] MQTTLevel` at 1 or 2; the log,
   `/var/log/nextion-screen.log`, says if either is missing.
+* Moving from one of the screen's own pages to another while a call or its hang time is on can leave the screen on
+  the caller page with the display program still holding its updates, so the return to the main page is dropped. The
+  display program redraws the call page when the screen releases its hold, and the next page's hold can arrive just
+  behind it. When the host has been idle for 4 s and the screen's last request came from a call page, the listener has
+  the screen resume, shows the main page and asks for its fields, which brings the screen back about 8 s after the
+  hang time. Pages of the screen's own are left alone. Tried on one Pi 4 with Colors 2 and Links.
 * The screen's two "Release TG" buttons work: the listener asks TGIF's web service to move the hotspot to talkgroup
   4000, the request the old Pi-Star 4 script sent. It needs an enabled DMR network with `Address=tgif.network` in the
   gateway settings; only that network's ID is read from them. The request, with that ID, goes unencrypted.
@@ -232,6 +238,12 @@ trunking.
 ## Changes
 
 ### 2026-12-09
+* Screen support: a screen left on the caller page after a call is freed by itself. Seen on the Colors 2 and Links pages:
+  the release when one of the screen's own pages is left during a call or its hang time makes MMDVM-Display redraw the call
+  page, and the next page's hold can follow within a millisecond, so the "back to idle" is dropped for good. Four seconds after
+  the host goes idle, with the screen's last request from a call page, the listener now asks it to resume, shows the main
+  page and asks for its fields. Tried on one Pi 4: frozen at 11:33:17, back at 11:33:31 with no tap. A page of the screen's
+  own, a new call, or the main page loading by itself leave it alone.
 * Screen support: the top line (`getDMRnetwork`) now shows `NA|NA|NA` when no `DMRGateway` process is running, instead of
   the network the gateway last published (the broker keeps that after the gateway stops or crashes). New listener option
   `-g` names the process, for tests. If the listener cannot see the process list it does not blame the gateway. Tried

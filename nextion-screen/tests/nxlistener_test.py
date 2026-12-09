@@ -4,7 +4,7 @@
 From src/DMRGateway/nextion-screen, in the build root with no outside network:
     ENTER_OPTS=--unshare-net ../../../build/enter.sh sh -c 'cd /src/DMRGateway/nextion-screen && python3 -u tests/nxlistener_test.py ./nxlistener'
 """
-import os, re, socket, struct, subprocess, sys, tempfile, threading, time
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 
 # A broker already on 1883 (the system's mosquitto service) is left alone: NXTEST_PORT=18830 runs the tests on another port.
@@ -351,7 +351,10 @@ def main(binary):
                 b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
+    # a pretend gateway: a copy of sleep under another name, which the listener looks for by that name (-g)
+    shutil.copy('/bin/sleep', tmp + '/fakegw')
+    fake = subprocess.Popen([tmp + '/fakegw', '600'])
+    proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo',
                              '-W', tmp + '/wpa.conf', '-K', tmp + '/readwpa.sh', '-S', tmp + '/scan.sh', '-R', '300'], stdout=log, stderr=subprocess.STDOUT)
     try:
@@ -381,6 +384,12 @@ def main(binary):
             screen.read(0.3)
 
         check('getDMRnetwork from the retained message', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
+        # the retained message outlives a gateway that has stopped: the top line must not
+        fake.kill()
+        fake.wait()
+        check('gateway process gone: the top line says NA', answers(9, 'getDMRnetwork.sh'), ['result09.txt="NA|NA|NA"'])
+        fake = subprocess.Popen([tmp + '/fakegw', '600'])
+        check('gateway process back: the network shows again', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
         check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="113.0   45.0"'])
         check('getlhtime before any call', answers(5, 'getlhtime.sh', wait=2.0), ['result05.txt="--:--/0.0|NA"'])
         reply = [p.decode() for t, p in (pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh')) or screen.read(1.2))]
@@ -754,6 +763,7 @@ def main(binary):
     except Quick:
         pass
     finally:
+        fake.kill()
         proc.terminate()
         try:
             proc.wait(10)

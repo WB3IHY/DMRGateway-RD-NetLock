@@ -107,7 +107,9 @@ it changes nothing.
 
 For hotspots with the TGIF Nextion screen file, set up on the dashboard as a Nextion display with screen layout 3.
 Menu item 6 builds `nextion-screen/` on the hotspot and installs it in `/home/nextion-screen`. It can be used
-with or without the gateway above; the screen's top line (network name) needs the gateway.
+with or without the gateway above; the screen's top line (network name) needs the gateway, and shows `NA|NA|NA` while no `DMRGateway`
+process is running (the gateway's last published network is kept by the broker, so a stopped gateway would otherwise
+leave it on the screen). The screen asks for the line itself, every few minutes, on returning to its main page.
 
 * A listener answers the screen's requests from MQTT and sends the heartbeat it waits for. It never runs the
   commands the screen sends.
@@ -230,6 +232,11 @@ trunking.
 ## Changes
 
 ### 2026-12-09
+* Screen support: the top line (`getDMRnetwork`) now shows `NA|NA|NA` when no `DMRGateway` process is running, instead of
+  the network the gateway last published (the broker keeps that after the gateway stops or crashes). New listener option
+  `-g` names the process, for tests. If the listener cannot see the process list it does not blame the gateway. Tried
+  on one Pi 4: with the gateway running, in the second it was stopped (Pi-Star restarts it within about a second), and
+  after it returned, the answers were `GW:2`, `NA|NA|NA`, `GW:2`.
 * Rebased onto upstream `dba831c` (g4klx PR #164: the remote commands `enable netN` / `disable netN` now take any
   network number, not only 1 to 5). Builds fine over either stock gateway commit; the version is still `20261028`.
 * New `sudo sh netlock-setup.sh auto`, run by a 15 minute job (`/data/etc/periodic/15min/netlock-auto`, added by

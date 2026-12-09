@@ -40,9 +40,14 @@
  * gateway and display settings (-H, -G, -D), the programs' own -v output (-B) and the OS files (-O, -P, -C, -M). They hold
  * the display program off too, so they are written to the screen's port. getpiprofile and getsystem are never logged.
  *
+ * The top line (getDMRnetwork) is the network the gateway last published, but only while a process of that name (-g,
+ * default DMRGateway) is running: a gateway that has stopped or crashed leaves its retained message behind, so without
+ * this the line would keep showing a network. No gateway process gives NA|NA|NA, as a stock gateway does.
+ *
  * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-H MMDVM-Host.ini] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port] [-T color themes file]
+ *                   [-g the gateway's process name]
  *
  * GPL v2 or later, like the gateway.
  */
@@ -58,8 +63,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
+#include <fstream>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <mutex>
@@ -98,6 +105,7 @@ static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
 // ColorThemes.ini, the first that opens. /home survives Pi-Star updates; /etc is where Pi-Star 4 kept it.
 static std::string g_hostIni = "/etc/mmdvmhost/MMDVM-Host.ini";   // where the Pi-Star 5 Beta keeps the mode settings (Pi-Star 4: /etc/mmdvmhost)
 static std::string g_gatewayIni = "/etc/dmrclients/DMRGateway.ini";
+static std::string g_gatewayName = "DMRGateway";   // -g: the process whose absence turns the top line to NA|NA|NA
 static std::string g_displayIni = "/etc/mmdvmhost/MMDVM-Display.ini";
 static std::string g_binDir = "/usr/bin";                       // MMDVM-Host, DMRGateway and MMDVM-Display, asked for their versions
 static std::string g_osRelease = "/etc/os-release";
@@ -289,6 +297,44 @@ static std::string stateNetwork(const json& j)
 	if (n.contains("id"))
 		return "DMR " + shortName(name) + " GW:" + std::to_string(n.at("id").get<int>());
 	return "DMR " + shortName(name);
+}
+
+// Whether a process with this name is running, by the name the kernel shows (15 characters at most). When /proc cannot
+// be read as a whole (process 1 is not visible to us), the answer is yes: not being able to look is not the gateway's fault.
+static bool processRunning(const std::string& name)
+{
+	std::ifstream init("/proc/1/comm");
+	if (!init.good())
+		return true;
+	DIR* dir = ::opendir("/proc");
+	if (dir == nullptr)
+		return true;
+	const std::string want = name.substr(0, 15);
+	bool found = false;
+	while (!found) {
+		dirent* e = ::readdir(dir);
+		if (e == nullptr)
+			break;
+		if (e->d_name[0] < '1' || e->d_name[0] > '9')
+			continue;
+		std::ifstream comm(std::string("/proc/") + e->d_name + "/comm");
+		std::string line;
+		found = std::getline(comm, line) && line == want;
+	}
+	::closedir(dir);
+	return found;
+}
+
+// The top line: what the gateway published, while the gateway is there. Called with g_lock held.
+static std::string answerNetwork()
+{
+	static int alive = -1;                  // what the last answer said, so a change is logged once
+	bool now = processRunning(g_gatewayName);
+	if ((int)now != alive) {
+		say(now ? "gateway: running" : "gateway: not running, the top line shows NA");
+		alive = now;
+	}
+	return now ? g_network : "NA|NA|NA";
 }
 
 static std::string answerTemp()
@@ -1004,7 +1050,7 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 	if (script == "gettemp")
 		out = answerTemp();
 	else if (script == "getDMRnetwork")
-		out = g_network;
+		out = answerNetwork();
 	else if (script == "getcolorset")
 		out = colorSet(args);
 	else if (script == "getallmodecolors")
@@ -1611,6 +1657,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-w")) g_holdMs = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-s")) screen = argv[i + 1];
 		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];
+		else if (!::strcmp(argv[i], "-g")) g_gatewayName = argv[i + 1];
 		else if (!::strcmp(argv[i], "-r")) g_tgifId = argv[i + 1];
 		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
 		else if (!::strcmp(argv[i], "-T")) g_themes = {argv[i + 1]};

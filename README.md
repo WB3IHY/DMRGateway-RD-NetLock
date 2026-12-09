@@ -83,6 +83,7 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 | TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove`, `colors-on`, `colors-off` |
 | Back up SD card | `sudo sh netlock-setup.sh clone` | copy this card to one in a USB reader (below) |
 | | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
+| | `sudo sh netlock-setup.sh auto` | what the 15 minute job runs: put the saved gateway back after an update if it still fits, no questions |
 
 You choose the numbering mode, whether the script writes the rewrite rules (the default) or shows you what to
 enter on the DMR Policy page, a number for each network and where to start. A summary with your own dialing
@@ -227,6 +228,17 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-09
+* Rebased onto upstream `dba831c` (g4klx PR #164: the remote commands `enable netN` / `disable netN` now take any
+  network number, not only 1 to 5). Builds fine over either stock gateway commit; the version is still `20261028`.
+* New `sudo sh netlock-setup.sh auto`, run by a 15 minute job (`/data/etc/periodic/15min/netlock-auto`, added by
+  Install, Rebuild, Reinstall, Update and Screen when the screen support's folder exists). After a Pi-Star update has
+  put the stock gateway back, it installs the saved build again, offline and without questions, but only when the stock
+  gateway is the same commit the saved build was made against. Otherwise it waits and writes why to
+  `netlock/auto.log`; run Update then. It tries once per stock gateway and saved build, and puts the previous gateway
+  back if the new one does not stay up. Tried on one Pi 4: a real Pi-Star update brought a new stock commit, and it
+  waited as intended. **Not yet seen:** it putting the gateway back after a real update.
 
 ### 2026-12-08
 * Screen support: fixed the Wi-Fi page showing nothing after Wi-Fi was saved on the dashboard, which leaves the

@@ -130,5 +130,101 @@ rc, err, changes, log = settings('20261028-RD', 'new', pids=('10', '10', '10', '
 check('settings: failure puts the old ones back and says so',
       rc != 0 and 'settings were not applied' in err and log, err)
 
+# auto: the 15 minute job puts the saved gateway back after a Pi-Star update, offline and without questions
+AUTO_SETUP = SETUP + r"""
+INI=$T/gw.ini; AUTOLOG=$HOME_DIR/auto.log; OSREL=$T/osrel; : > "$OSREL"; echo '[General]' > "$INI"
+cp "$BIN" "$HOME_DIR/backup/DMRGateway.stock"
+echo ours > "$HOME_DIR/gateway"
+id() { echo 0; }
+sleep() { :; }
+kill() { :; }
+pidof() {
+	line=$(head -n 1 "$T/pids")
+	[ "$(wc -l < "$T/pids")" -gt 1 ] && sed -i 1d "$T/pids"
+	[ "$line" != - ] && echo "$line"
+}
+put_file() { echo "put $2" >> "$T/changes"; }
+have_sub() { return 1; }
+ps() { [ -z "${PSOUT:-}" ] || echo "$PSOUT"; }
+"""
+
+# pids: auto_problem, check_running twice, restart (old, new), pid, 40 s later
+OK_PIDS = ['10', '10', '10', '10', '20', '20', '20']
+
+
+def auto(change, pids=OK_PIDS, call='auto_gateway', files=()):
+    d = tempfile.mkdtemp()
+    os.makedirs(d + '/home')
+    os.makedirs(d + '/work')
+    open(d + '/pids', 'w').write(''.join(x + '\n' for x in pids))
+    open(d + '/changes', 'w').write('')
+    p = subprocess.run(['sh', '-c', BODY + AUTO_SETUP + change + '\n' + call], env=dict(os.environ, T=d),
+                       capture_output=True, text=True, timeout=60)
+    def read(f):
+        f = d + '/home/' + f
+        return open(f).read() if os.path.exists(f) else ''
+    return p.returncode, p.stderr, open(d + '/changes').read(), read('auto.log'), read('auto-last'), d
+
+
+# the problem text is on stdout, so look there
+def problem(change, pids=('10',)):
+    d = tempfile.mkdtemp()
+    os.makedirs(d + '/home')
+    os.makedirs(d + '/work')
+    open(d + '/pids', 'w').write(''.join(x + '\n' for x in pids))
+    open(d + '/changes', 'w').write('')
+    p = subprocess.run(['sh', '-c', BODY + AUTO_SETUP + change + '\nauto_problem'], env=dict(os.environ, T=d),
+                       capture_output=True, text=True, timeout=60)
+    return (p.stdout + p.stderr).strip()
+
+
+for label, change, want in [
+        ('fits', '', ''),
+        ('new stock commit', 'prog "$BIN" 20261028 abcdef0', 'stock gateway has changed'),
+        ('stock version not tested', 'prog "$BIN" 20270101 d75d466', 'not the tested'),
+        ('saved copy altered', 'echo "# x" >> "$HOME_DIR/src/DMRGateway"', 'not the one that was built'),
+        ('saved copy cannot start', 'printf "#!/no/such\\n" > "$HOME_DIR/src/DMRGateway"; remember_build',
+         'does not start'),
+        ('no recorded build', 'rm "$HOME_DIR/built.stamp"', 'no recorded earlier build'),
+        ('no DMR setup', 'rm "$INI"', 'DMR setup')]:
+    got = problem(change)
+    check('auto waits: ' + label, (want in got) if want else got == '', got)
+check('auto waits: gateway not running yet', 'not running yet' in problem('', ('-',)))
+
+# what it does
+rc, err, changes, log, last, d = auto('')
+check('auto: puts the saved gateway back, offline',
+      rc == 0 and changes.count('put') == 1 and 'gw' not in changes.replace('put ' + d + '/bin', '')
+      and 'putting the saved gateway back' in log and 'done: the gateway is running' in log
+      and 'logins will not be checked' in log, err + changes + log)
+check('auto: no waiting note left behind after success', last == '', last)
+
+rc, err, changes, log, last, d = auto('prog "$BIN" 20261028-RD 0000000')
+check('auto: ours already installed: does nothing', rc == 0 and not changes and not log, err + log)
+
+rc, err, changes, log, last, d = auto('echo stock > "$HOME_DIR/gateway"')
+check('auto: put back to stock with Restore: does nothing', rc == 0 and not changes and not log, err + log)
+
+rc, err, changes, log, last, d = auto('rm "$HOME_DIR/gateway" "$HOME_DIR/built.stamp"')
+check('auto: gateway never installed: does nothing', rc == 0 and not changes and not log, err + log)
+
+rc, err, changes, log, last, d = auto('prog "$BIN" 20261028 abcdef0; auto_gateway')
+check('auto: says why it waits once, not every run',
+      rc == 0 and not changes and log.count('waiting: the stock gateway has changed') == 1, err + log)
+
+rc, err, changes, log, last, d = auto('PSOUT="  777 sh netlock-update.sh update"')
+check('auto: a person running the menu or Update: does nothing', rc == 0 and not changes and not log, err + log)
+rc, err, changes, log, last, d = auto('PSOUT="  777 sh /home/pi-star/netlock-setup.sh auto"')
+check('auto: its own command line does not count as another run', rc == 0 and changes.count('put') == 1, err + log)
+rc, err, changes, log, last, d = auto('mkdir "$HOME_DIR/auto.lock"')
+check('auto: another run in progress: does nothing', rc == 0 and not changes and not log, err + log)
+
+# the new gateway dies: previous one back, and no second try with the same build
+FAIL_PIDS = ['10', '10', '10', '10', '20', '20', '21', '21', '30']
+rc, err, changes, log, last, d = auto('', FAIL_PIDS, call='auto_gateway; rmdir "$HOME_DIR/auto.lock"; auto_gateway; rmdir "$HOME_DIR/auto.lock"; auto_gateway')
+check('auto: failure puts the old gateway back, tries once, says so once',
+      rc == 0 and 'FAILED' in log and changes.count('put') == 3 and log.count('not trying again') == 1
+      and os.path.exists(d + '/home/auto-failed'), err + changes + log)
+
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

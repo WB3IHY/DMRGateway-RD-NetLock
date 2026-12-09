@@ -18,6 +18,7 @@
 #   reinstall  the same, but use the gateway built last time if nothing changed
 #   update     after a Pi-Star update: bring up to date whatever of ours is here
 #              (gateway, screen support or both), adding nothing
+#   auto       for the 15 minute job: after a Pi-Star update put the saved gateway back, offline, no questions
 #   restore    put the stock gateway back
 #   block-9998, allow-9998
 #              stop, or let through, TGIF's announcements (calls from the networks from ID 9998)
@@ -618,6 +619,8 @@ cleanup() {
 	return 0
 }
 
+have_sub() { command -v mosquitto_sub >/dev/null 2>&1; }
+
 # Download into $WORK/src.
 fetch_source() {
 	mkdir -p "$WORK/src"
@@ -740,9 +743,15 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 	cp "$BIN" "$WORK/previous.bin"
 	cp "$INI" "$WORK/previous.ini"
 	: > "$WORK/gw.log"
-	mosquitto_sub -h 127.0.0.1 -t dmr-gateway/log >"$WORK/gw.log" 2>/dev/null &
-	sub=$!
-	sleep 1                 # let it subscribe before the gateway starts
+	sub=""
+	# the unattended job (auto) runs offline, where mosquitto_sub may not be installed: then logins are not checked
+	if [ "${AUTO:-0}" = 1 ] && ! have_sub; then
+		say "mosquitto_sub is not installed: the logins will not be checked."
+	else
+		mosquitto_sub -h 127.0.0.1 -t dmr-gateway/log >"$WORK/gw.log" 2>/dev/null &
+		sub=$!
+		sleep 1             # let it subscribe before the gateway starts
+	fi
 
 	if [ "${SETTINGS_ONLY:-0}" = 1 ]; then
 		say "Applying the settings and restarting the gateway..."
@@ -761,7 +770,7 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 		[ "$(pidof DMRGateway || true)" = "$pid" ] ||
 			why="The gateway stopped or restarted within 40 seconds."
 	fi
-	kill $sub 2>/dev/null || true
+	[ -z "$sub" ] || kill $sub 2>/dev/null || true
 
 	if [ -n "$why" ]; then
 		save_failure "$why"
@@ -778,7 +787,9 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 	echo ours >"$HOME_DIR/gateway"
 	say ""
 	failed=0
-	for n in $(networks "$INI"); do
+	nets=""
+	[ -z "$sub" ] || nets=$(networks "$INI")
+	for n in $nets; do
 		name=$(ini_get "$INI" "DMR Network $n" Name)
 		[ -n "$name" ] || continue
 		if grep -qF "$name, Logged into the master successfully" "$WORK/gw.log"; then
@@ -788,7 +799,9 @@ install_and_check() {   # $1 = new settings file, or "" to keep the current ones
 			failed=1
 		fi
 	done
-	grep -o 'Network lock is on.*' "$WORK/gw.log" | head -1 >&2 || say "Network lock is off."
+	if [ -n "$sub" ]; then
+		grep -o 'Network lock is on.*' "$WORK/gw.log" | head -1 >&2 || say "Network lock is off."
+	fi
 	say ""
 	if [ $failed = 0 ]; then
 		say "Done. The gateway is running."
@@ -949,6 +962,106 @@ reinstall_gateway() {
 	install_and_check ""
 }
 
+# The 15 minute job (sh netlock-setup.sh auto). A Pi-Star update puts the stock gateway back; this puts our saved
+# build back, with no network and no questions, but only when nothing has to be built: same stock version, same saved
+# binary. Otherwise it writes the reason to the log and leaves the gateway alone (Update does the rest by hand).
+AUTOLOG="$HOME_DIR/auto.log"
+OSREL=/etc/pistar-os-release
+
+# Why the saved build cannot be put back unattended; prints nothing if it can.
+auto_problem() {
+	saved="$HOME_DIR/src/DMRGateway"
+	if [ ! -f "$OSREL" ] || [ ! -f "$INI" ]; then
+		echo "this does not look like Pi-Star OS with a DMR setup"
+	elif [ "$(version_of "$BIN")" != "$TESTED" ]; then
+		echo "the stock gateway is version '$(version_of "$BIN")', not the tested $TESTED"
+	elif [ ! -f "$HOME_DIR/built.stamp" ] || [ ! -f "$saved" ]; then
+		echo "there is no recorded earlier build"
+	elif [ -z "$(stock_id)" ] || [ "$(stamp stock)" != "$(stock_id)" ]; then
+		echo "the stock gateway has changed since the saved build was made: it needs a build (Update)"
+	elif [ "$(stamp binary)" != "$(sha256sum "$saved" | cut -d' ' -f1)" ]; then
+		echo "the saved copy is not the one that was built"
+	elif [ "$(version_of "$saved")" != "$TESTED-RD" ]; then
+		echo "the saved copy does not start on this system"
+	elif [ -z "$(pidof DMRGateway || true)" ]; then
+		echo "the gateway is not running yet"
+	fi
+}
+
+auto_log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$AUTOLOG"; }
+
+auto_gateway() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -x "$BIN" ] || return 0
+	case "$(version_of "$BIN")" in *-RD) return 0 ;; esac    # ours is in place: nothing to do
+	wants_gateway || return 0               # never installed, or put back to stock with Restore
+	mkdir -p "$HOME_DIR"
+	# another run, or a person at the menu
+	find "$HOME_DIR/auto.lock" -maxdepth 0 -mmin +30 -exec rmdir {} \; 2>/dev/null || true
+	mkdir "$HOME_DIR/auto.lock" 2>/dev/null || return 0
+	trap 'rmdir "$HOME_DIR/auto.lock" 2>/dev/null; cleanup' EXIT
+	if ps -o pid,args 2>/dev/null | awk -v me=$$ '/netlock-(setup|update)\.sh/ && !/ auto( |$)/ && $1 != me { f = 1 } END { exit !f }'; then
+		return 0
+	fi
+	if [ -f "$AUTOLOG" ]; then
+		tail -n 300 "$AUTOLOG" >"$AUTOLOG.new" && mv "$AUTOLOG.new" "$AUTOLOG"
+	fi
+	why=$(auto_problem)
+	last=$(cat "$HOME_DIR/auto-last" 2>/dev/null || true)
+	if [ -n "$why" ]; then
+		# say it once, not every 15 minutes
+		if [ "$why" != "$last" ]; then auto_log "waiting: $why"; printf '%s\n' "$why" >"$HOME_DIR/auto-last"; fi
+		return 0
+	fi
+	# one try per stock version and saved build: a failure is not repeated every 15 minutes
+	key="$(stock_id) $(stamp binary)"
+	if [ "$(cat "$HOME_DIR/auto-failed" 2>/dev/null || true)" = "$key" ]; then
+		if [ "$last" != failed ]; then
+			auto_log "not trying again: the last try with this build failed (see last-failure.log). Run Update."
+			echo failed >"$HOME_DIR/auto-last"
+		fi
+		return 0
+	fi
+	auto_log "putting the saved gateway back: $(version_of "$HOME_DIR/src/DMRGateway")"
+	set +e
+	( set -e; AUTO=1; install_and_check "" ) >>"$AUTOLOG" 2>&1
+	rc=$?
+	set -e
+	if [ $rc = 0 ]; then
+		auto_log "done: the gateway is running"
+		rm -f "$HOME_DIR/auto-failed" "$HOME_DIR/auto-last"
+	else
+		auto_log "FAILED: the previous gateway was put back. Run Update."
+		printf '%s\n' "$key" >"$HOME_DIR/auto-failed"
+		rm -f "$HOME_DIR/auto-last"
+	fi
+	return 0
+}
+
+# Put the 15 minute job where the screen support already keeps its own: Pi-Star mounts /data/etc/periodic over
+# /etc/periodic at boot, so a job there survives updates. Only when that folder exists (the screen installer makes it).
+auto_hook() {
+	P=/data/etc/periodic
+	ever_gateway || return 0
+	if [ ! -d "$P" ]; then
+		say "The job that puts the gateway back after an update needs the screen support's folder, so it was not added."
+		return 0
+	fi
+	mkdir -p "$P/15min" /etc/periodic/15min
+	cat >"$P/15min/netlock-auto.new" <<'JOBEND'
+#!/bin/sh
+# Every 15 minutes. A Pi-Star update puts the stock gateway back: put NetLock's saved build back. Offline.
+# This file is kept under /data/etc/periodic, which survives updates.
+S=/home/pi-star/netlock-setup.sh
+[ -f "$S" ] || exit 0
+exec sh "$S" auto
+JOBEND
+	chmod 755 "$P/15min/netlock-auto.new" && mv "$P/15min/netlock-auto.new" "$P/15min/netlock-auto"
+	# after a boot the two folders are one (mounted over each other): copying a file onto itself is an error
+	[ "$P/15min/netlock-auto" -ef /etc/periodic/15min/netlock-auto ] || cp -p "$P/15min/netlock-auto" /etc/periodic/15min/netlock-auto
+	say "After a Pi-Star update the gateway is put back by itself within 15 minutes, when the saved build still fits."
+}
+
 # After a Pi-Star update: bring up to date what is here, and add nothing.
 update_installed() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
@@ -1043,7 +1156,7 @@ To install the gateway:  sudo sh netlock-update.sh install"
 			;;
 	esac
 	case "$1" in        # reached only when the task succeeded
-		install|rebuild|reinstall|update|screen) leave_updater ;;
+		install|rebuild|reinstall|update|screen) leave_updater; auto_hook ;;
 	esac
 }
 
@@ -1338,13 +1451,17 @@ main() {
 			show_rules_to_enter
 			cat "$WORK/new.ini"
 			;;
+		auto)
+			WORK=$(mktemp -d)
+			auto_gateway
+			;;
 		install|settings|rebuild|reinstall|update|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998)
 			WORK=$(mktemp -d)
 			setup_screens
 			task "$1"
 			;;
 		*)
-			die "unknown command: $1 (use install, settings, rebuild, reinstall, update, restore, screen,
+			die "unknown command: $1 (use install, settings, rebuild, reinstall, update, auto, restore, screen,
 screen-status, screen-remove, colors-on, colors-off, clone, block-9998, allow-9998 or config)"
 			;;
 	esac

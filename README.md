@@ -103,6 +103,9 @@ with just the screen support does not get the gateway, and one put back to stock
 command above also works after `netlock-update.sh`. The script only replaces stock version `20261028`; with any other
 it changes nothing.
 
+**The lock is off after an update until the gateway is put back.** A Pi-Star update brings back the stock gateway, which has no lock, and every network you have enabled can then send traffic to your radio. The 15 minute job puts ours back at its next run, so the gap is up to about 15 minutes (about 7 on average) after the update's reboot. Nothing that survives an update can run sooner. Do not rely on the lock to keep a busy network off a radio left on overnight while an update could run; turn automatic updates off, or run the update yourself and check that the last line of `netlock/auto.log` says it is done.
+Tried on one Pi 4: after a real update the job put the saved gateway back at its next run, 15 minutes after the reboot.
+
 ## TGIF Nextion screen
 
 For hotspots with the TGIF Nextion screen file, set up on the dashboard as a Nextion display with screen layout 3.
@@ -257,7 +260,7 @@ trunking.
   gateway is the same commit the saved build was made against. Otherwise it waits and writes why to
   `netlock/auto.log`; run Update then. It tries once per stock gateway and saved build, and puts the previous gateway
   back if the new one does not stay up. Tried on one Pi 4: a real Pi-Star update brought a new stock commit, and it
-  waited as intended. **Not yet seen:** it putting the gateway back after a real update.
+  waited as intended. A later real update, with the stock commit unchanged (`dba831c`), was put right by the job at its next run, 15 minutes after the reboot; during that time the stock gateway, with no lock, was running. Not checked: that each network logged in (the Pi had no `mosquitto_sub`).
 
 ### 2026-12-08
 * Screen support: fixed the Wi-Fi page showing nothing after Wi-Fi was saved on the dashboard, which leaves the

@@ -4,6 +4,7 @@
 # The upload is done by nextion.py (the Pi-Star 4 script, unchanged). Python is installed for it and removed again.
 # Only the screen goes off: MMDVM-Display is frozen (not stopped, so Pi-Star MCP does not start another), the screen
 # listener is stopped and its 15 minute job switched off, and all three are put back whatever happens.
+# After a load that worked the hotspot restarts, as on Pi-Star 4: without that the screen was left refreshing.
 # GPL v2 or later.
 set -eu
 
@@ -13,6 +14,7 @@ JOB=${NXF_JOB:-/etc/periodic/15min/nextion-screen}
 APK=${NXF_APK:-/sbin/apk}
 RC=${NXF_RC:-/sbin/rc-service}
 PY=${NXF_PY:-python3}
+REBOOT=${NXF_REBOOT:-/sbin/reboot}
 PROC=${NXF_PROC:-/proc}
 LOG=${NXF_LOG:-/tmp/nxflash.log}
 LOCK=${NXF_LOCK:-/run/nxflash.lock}
@@ -36,6 +38,7 @@ port=$(sed -n '/^\[Nextion\]/,/^\[/s/^Port=//p' "$INI" | tail -1 | tr -d '\r ')
 say "Design: $file ($(wc -c <"$file") bytes)"
 say "Screen: $MODEL on $port"
 say "The screen stops for 20 to 45 minutes. Do not remove power. The radio side stays on."
+say "When the load has worked the hotspot restarts by itself."
 printf 'Load it now? (y/n) [n]: '
 read -r answer || answer=
 case "$answer" in y | Y) ;; *) die "nothing was changed" ;; esac
@@ -77,6 +80,11 @@ cleanup() {
 		say ""
 		say "The load did NOT finish. If the screen is blank or shows an update error, it is waiting for a design:"
 		say "run the same command again. Details: $LOG"
+	fi
+	# last, so that the job and the listener are back first
+	if [ -n "$ok" ]; then
+		say "Restarting the hotspot..."
+		"$REBOOT" || say "Restart it with: sudo reboot"
 	fi
 	exit $rc
 }

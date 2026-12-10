@@ -35,6 +35,7 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
     stub(d + '/bin/py', 'grep "^State" /proc/%d/status >%s/during; test -x %s/job && echo jobon >>%s/during\n'
          'echo "$*" >%s/args; sleep 2; echo "Downloading, 100.0%%..."; %s' % (display.pid, d, d, d, d, upload))
     stub(d + '/job', ':')
+    stub(d + '/bin/reboot', 'test -x %s/job && echo "reboot after-restore" >>%s/calls' % (d, d))
     open(d + '/port', 'w').close()
     holder = None
     if busy:
@@ -43,7 +44,7 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
                                 % (port or d + '/port'))
     open(d + '/' + name, 'wb').write(b'x' * size)
     env = dict(os.environ, PATH=d + '/bin:' + os.environ['PATH'], NXF_INI=d + '/ini', NXF_JOB=d + '/job',
-               NXF_APK=d + '/bin/apk', NXF_RC=d + '/bin/rc', NXF_PY=d + '/bin/py', NXF_LOG=d + '/log',
+               NXF_APK=d + '/bin/apk', NXF_REBOOT=d + '/bin/reboot', NXF_RC=d + '/bin/rc', NXF_PY=d + '/bin/py', NXF_LOG=d + '/log',
                NXF_LOCK=d + '/lock', NXF_EVERY='1')
     p = subprocess.run(['sh', d + '/app/nxflash.sh', d + '/' + name], input=answer + '\n', env=env,
                        capture_output=True, text=True, timeout=60)
@@ -67,8 +68,9 @@ check('after: display ended for a fresh start, job on, lock gone', (r['display_a
       (False, True, False))
 check('listener stopped and started, Python added and removed',
       [c.split()[0] + ' ' + c.split()[-1] for c in r['calls'].splitlines()],
-      ['apk update', 'apk py3-pyserial', 'rc status', 'rc stop', 'rc start', 'apk .nxflash'])
+      ['apk update', 'apk py3-pyserial', 'rc status', 'rc stop', 'rc start', 'apk .nxflash', 'reboot after-restore'])
 r = run(upload='exit 1')
+check('failure: no restart', 'reboot' in r['calls'], False)
 check('failure: exit, said so, all put back',
       (r['rc'], 'did NOT finish' in r['out'], r['job_on'], 'rc nextion-screen start' in r['calls'], r['lock']),
       (1, True, True, True, False))

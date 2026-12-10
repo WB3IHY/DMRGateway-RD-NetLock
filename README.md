@@ -241,7 +241,7 @@ trunking.
 ## Changes
 
 ### 2026-12-09
-* New `nextion-screen/nxflash.sh FILE.tft`: loads a screen design into a Nextion on a USB adapter, with Pi-Star 4's `nextion.py` (copied unchanged). Python is installed for the load and removed; MMDVM-Display is frozen and the listener stopped meanwhile; the radio side stays on. Pi-Star's own Load Design serves only a screen on the modem's display port. Tested with stand-ins only: **not yet run on a screen.**
+* New `nextion-screen/nxflash.sh FILE.tft`: loads a screen design into a Nextion on a USB adapter, with Pi-Star 4's `nextion.py` (copied unchanged). Python is installed for the load and removed; MMDVM-Display is frozen and the listener stopped meanwhile; the radio side stays on. Pi-Star's own Load Design serves only a screen on the modem's display port. Tested with stand-ins only: The hotspot restarts after a load that worked, as on Pi-Star 4. Run once on a Pi 4 (12.6 MB design): the load worked; before the restart was added the screen refreshed over and over until the Pi was rebooted.
 * A screen command the listener cannot read, such as `setcolorset.sh6 ...` with no space after the script name, is still dropped (Pi-Star 4 would fail it too), but is now named once in `/var/log/nextion-screen.log`: `not understood, ignored: "<first word>"`. Only the first word is logged, never the arguments. Found when a Colors 2 Save did nothing and left no trace. Nothing is accepted that was not accepted before.
 * Screen support: a screen left on the caller page after a call is freed by itself. Seen on the Colors 2 and Links pages:
   the release when one of the screen's own pages is left during a call or its hang time makes MMDVM-Display redraw the call

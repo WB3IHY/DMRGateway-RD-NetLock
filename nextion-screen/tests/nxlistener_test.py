@@ -707,7 +707,7 @@ def main(binary):
             check('getinfo', one(1, 'getinfo.sh'), 'Alpine Linux|2026.12.06.1|Raspberry Pi 4 Model B Rev 1.5|MemTotal:938756kB|MemAvailable:841352kB|AlpineVersion:3.23')
             log.flush()
             said = open(tmp + '/log', errors='replace').read()
-            check('log: no password, callsign or ID from getpiprofile and getsystem', ('secret' in said, 'W9SYS' in said, '2999777' in said), (False, False, False))
+            check('log: the answers of getpiprofile and getsystem, the password as xxxx', ('secret' in said, '|1,2|xxxx' in said, 'W9SYS' in said, '2999777' in said), (False, True, True, True))
             check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
         if wanted('wifi'):
             with open(tmp + '/wpa.conf', 'w') as f:
@@ -752,7 +752,7 @@ def main(binary):
             check('getallwifi: neither way works, empty fields', one(1, 'getallwifi.sh'), '||||||||||||||')
             check('log: and says why', 'the Wi-Fi settings cannot be read' in open(tmp + '/log').read(), True)
             said = open(tmp + '/log').read()
-            check('log: no Wi-Fi password or network name', ('hunter2pw' in said, 'plainpass' in said, 'HomeNet' in said, 'Net5' in said), (False, False, False, False))
+            check('log: Wi-Fi answers shown, passwords as xxxx', ('hunter2pw' in said, 'plainpass' in said, 'hexnetpw' in said, '0|HomeNet|xxxx|1|' in said, '1|Shop Net|xxxx|3|shop' in said, '4||||' in said, 'Net5' in said), (False, False, False, True, True, True, True))
         if ONLY:
             if 'stuck' in ONLY:
                 proc.terminate()                    # the recovery tests start a listener of their own

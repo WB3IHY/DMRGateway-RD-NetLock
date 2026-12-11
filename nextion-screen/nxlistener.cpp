@@ -38,7 +38,7 @@
  * The Auxiliary Menu pages (2026-12-06): getgate (DMRGateway page), getsystem and getversions (System Parameters),
  * getnextion (Nextion Parameters), getpiprofile (Profiles) and getinfo (OS / Pi-Star Info) are answered from the host,
  * gateway and display settings (-H, -G, -D), the programs' own -v output (-B) and the OS files (-O, -P, -C, -M). They hold
- * the display program off too, so they are written to the screen's port. getpiprofile and getsystem are never logged.
+ * the display program off too, so they are written to the screen's port. Answers are logged with any password as xxxx.
  *
  * The top line (getDMRnetwork) is the network the gateway last published, but only while a process of that name (-g,
  * default DMRGateway) is running: a gateway that has stopped or crashed leaves its retained message behind, so without
@@ -956,6 +956,22 @@ static std::string wifiListAnswer(const std::string& args)
 	return out;
 }
 
+// An answer as the log shows it: all of it but a password, which reads xxxx (an empty one stays empty, so that a
+// missing password can be seen). field() takes any "|" out of a value, so the separators can be counted.
+static std::string forLog(const std::string& script, std::string value)
+{
+	size_t from = std::string::npos, to = value.size();
+	if (script == "getpiprofile") {                          // the last field
+		from = value.rfind('|') + 1U;
+	} else if (script == "getwifiprofile") {                 // n|ssid|password|priority|id_str
+		from = value.find('|', value.find('|') + 1U) + 1U;
+		to = value.find('|', from);
+	}
+	if (from != std::string::npos && to > from)
+		value.replace(from, to - from, "xxxx");
+	return value;
+}
+
 // The Colors 1 page, which asks in result01, fills its six boxes, MMDVM to D-Star, from the second to the seventh pair
 // (seen 2026-12-05), so for it the last pair, M17, which has no box there, goes first. Colors 2 reads the list as it is.
 static std::string lastPairFirst(const std::string& list)
@@ -1393,10 +1409,7 @@ static void onRequest(const unsigned char* data, int len)
 		screenAskedLastHeardTime();
 	bool menuPage = script == "getgate" || script == "getsystem" || script == "getpiprofile" || script == "getnextion" ||
 			script == "getversions" || script == "getinfo" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist";
-	if (script == "getpiprofile" || script == "getsystem" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist")
-		say("%s -> %s (the answer holds a password, a callsign, an ID or network names: not logged)", script.c_str(), field);
-	else
-		say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, value.c_str());
+	say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, forLog(script, value).c_str());
 	std::string reply = std::string(field) + "=\"" + value + "\"";
 	if (script == "getlhtime" && g_holdMs > 0) {
 		std::lock_guard<std::mutex> lock(g_laterLock);

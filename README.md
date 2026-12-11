@@ -161,12 +161,12 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   Parameters (offsets, frequencies, DMR ID, callsign, versions), Nextion Parameters (brightness), Profiles (the current
   settings, with the DMR network password the host file holds, if any) and OS / Pi-Star Info are filled in from the
   settings files, the programs' `-v` output and the OS files. Their save and load buttons are not supported yet. The
-  listener's log never records the Profiles or System Parameters answers, since they can hold a password, a callsign
-  and an ID.
+  listener's log shows each answer as sent, with any password as `xxxx`.
 * Wi-Fi page (read side): Load, the Wi-Fi Profiles List and Scan WiFi are filled in. Each network block in
   `wpa_supplicant.conf` is a profile (up to five); the password shown is the plain one in the `#psk=` comment, never
   the hash. Scan WiFi lists what the Pi has already scanned, since this program cannot start a scan. Save, Single, Apply,
-  Reset Lan and Priority are not supported yet. The log never records these answers.
+  Reset Lan and Priority are not supported yet. The log shows these answers too, passwords as `xxxx`, so it names the
+  networks in range, your callsign and your DMR ID: look before you send it to anyone.
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
@@ -239,6 +239,10 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-11
+* Screen support: `/var/log/nextion-screen.log` now shows the Wi-Fi, Profiles and System Parameters answers too, with
+  passwords as `xxxx` (an empty password stays empty). These show network names, your callsign and your DMR ID.
 
 ### 2026-12-09
 * New `nextion-screen/nxflash.sh FILE.tft`: loads a screen design into a Nextion on a USB adapter, with Pi-Star 4's `nextion.py` (copied unchanged). Python is installed for the load and removed; MMDVM-Display is frozen and the listener stopped meanwhile; the radio side stays on. Pi-Star's own Load Design serves only a screen on the modem's display port. Tested with stand-ins only: The hotspot restarts after a load that worked, as on Pi-Star 4. Run once on a Pi 4 (12.6 MB design): the load worked; before the restart was added the screen refreshed over and over until the Pi was rebooted.

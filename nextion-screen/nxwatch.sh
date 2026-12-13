@@ -19,6 +19,9 @@ USER_=${NX_USER-nobody}
 EVERY=${NX_EVERY:-10}
 MAXLOG=${NX_MAXLOG:-1048576}
 LIST=$DIR/user.csv
+# TGIF's saved Wi-Fi profiles, where Pi-Star 4 keeps them (beside ours in the tests)
+PROFILES=${NX_PROFILES:-${NX_DIR:+$DIR/wifiprofiles.ini}}
+PROFILES=${PROFILES:-/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini}
 STAMP=$DIR/list.checked
 FETCH=${NX_FETCH:-$DIR/nxlist.sh}
 RETRY=${NX_RETRY:-3600}
@@ -83,6 +86,20 @@ tgif_id() {
 		END { done_() }' "$GATEWAY" 2>/dev/null
 }
 
+# The listener may not create files, so the profiles file is made here, for pi-star and the listener to read and write (it
+# holds Wi-Fi passwords). A file already there is not changed inside, only its group and mode.
+wifi_file() {
+	top=${PROFILES%/*}
+	made=
+	[ -d "$top" ] || made=1
+	mkdir -p "$top" || return
+	[ -z "$made" ] || chown pi-star "${top%/*}" "$top" 2>/dev/null
+	[ ! -L "$PROFILES" ] || { say "$PROFILES is a link: left alone"; return; }
+	[ -e "$PROFILES" ] || { (umask 077; : >"$PROFILES") && { chown pi-star "$PROFILES" 2>/dev/null || :; }; }
+	chmod 660 "$PROFILES"
+	[ -z "$USER_" ] || chgrp "$(id -gn "$USER_")" "$PROFILES" || say "cannot give $PROFILES to $USER_"
+}
+
 check_logging() {
 	level=$(sed -n '/^\[Log\]/,/^\[[^L]/s/^MQTTLevel=\([0-9]*\).*/\1/p' "$INI" 2>/dev/null | head -n 1)
 	case $level in
@@ -122,6 +139,7 @@ trap finish TERM INT
 say "started"
 # a Pi-Star update replaces /etc, and the sudo rule with it
 [ ! -f "$DIR/nxrules.sh" ] || NX_DIR=$DIR sh "$DIR/nxrules.sh" >>"$LOG" 2>&1
+wifi_file >>"$LOG" 2>&1
 old=$(pidof nxlistener) && kill $old && say "stopped a listener that was already running" && sleep 1
 
 while :; do

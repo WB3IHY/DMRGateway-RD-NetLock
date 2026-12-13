@@ -109,7 +109,7 @@ def stuck_screen(binary, tmp):
     port = tmp + '/port'
     open(port, 'wb').close()
     out = open(tmp + '/rec.log', 'w')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port, '-W', '/nonexistent/wpa.conf', '-S', '/bin/false'], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port, '-S', '/bin/false'], stdout=out, stderr=subprocess.STDOUT)
     host = Client('rechost')
     time.sleep(1.5)
 
@@ -404,8 +404,8 @@ def main(binary):
     shutil.copy('/bin/sleep', tmp + '/fakegw')
     fake = subprocess.Popen([tmp + '/fakegw', '600'])
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
-                             '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo',
-                             '-W', tmp + '/wpa.conf', '-K', tmp + '/readwpa.sh', '-S', tmp + '/scan.sh', '-R', '300',
+                             '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
+                             '-F', tmp + '/profiles.ini',
                              '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
@@ -567,7 +567,7 @@ def main(binary):
                 check('not accepted: ' + label, raw(text), [])
             # what is not supported is named in the log, without its arguments
             screen.read(0.3)
-            for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/savewifiprofile.sh 1 HomeNet s3cretpw 90',
+            for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi2.sh HomeNet s3cretpw 90',
                          b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi.sh  ',     # as recorded 2026-12-01
                          b'\xf1 /home/pi-star/TGIFSpot/setsystem.sh s3cretpw',
                          request(2, 'savewifistr.sh s3cretpw;x'),
@@ -577,7 +577,7 @@ def main(binary):
                   [p for t_, p in screen.read(1.5) if p.startswith(b'result')], [])
             log.flush()
             said = open(tmp + '/log', errors='replace').read()
-            for line in ('ignored: savewifiprofile (no answer expected)', 'ignored: setwifi (no answer expected)',
+            for line in ('ignored: setwifi2 (no answer expected)', 'ignored: setwifi (no answer expected)',
                          'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
                 check('log: ' + line, line in said, True)
             check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
@@ -746,10 +746,6 @@ def main(binary):
             check('log: the answers of getpiprofile and getsystem, the password as xxxx', ('secret' in said, '|1,2|xxxx' in said, 'W9SYS' in said, '2999777' in said), (False, True, True, True))
             check('log: but the others are', ('getgate 0 -> result01.txt = 1|127.0.0.1|1,2' in said), True)
         if wanted('wifi'):
-            with open(tmp + '/wpa.conf', 'w') as f:
-                f.write('ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\ncountry=EN\n'
-                        'network={\n\tssid="HomeNet"\n\t#psk="hunter2pw"\n\tpsk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\tpriority=1\n}\n'
-                        'network={\n\tssid="Shop Net"\n\tpsk="plainpass"\n\tid_str="shop"\n\tpriority=3\n}\n')
             with open(tmp + '/scan.sh', 'w') as f:
                 f.write('#!/bin/sh\n')
                 f.write('m=$(cat %s/scanmode 2>/dev/null)\n' % tmp)
@@ -759,11 +755,31 @@ def main(binary):
                     f.write('echo \'                    ESSID:"Net%d"\'\n' % i)
                 f.write('echo \'                    ESSID:"Net1"\'\necho \'                    ESSID:"\\x00\\x00"\'\necho \'                    ESSID:""\'\n')
             os.chmod(tmp + '/scan.sh', 0o755)
-            check('getallwifi: SSIDs, priorities, ID strings of the network blocks', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
-            check('getwifiprofile 0: the plain password from the comment, not the hash', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|hunter2pw|1|')
-            check('getwifiprofile 1: a plain psk, an ID string', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
+            def put(path, data):
+                with open(tmp + path, 'w') as f:
+                    f.write(data)
+
+            def got(path):
+                with open(tmp + path) as f:
+                    return f.read()
+
+            def fresh(data=''):
+                put('/profiles.ini', data)
+
+            def ini(*nets):
+                return ''.join('[Profile%d]\nssid=%s\npassword=%s\npriority=%s\nid_str=%s\n\n' % ((n,) + net) for n, net in enumerate(nets))
+
+            empty = ('', '', '', '')
+            saved = ini(('HomeNet', 'hunter2pw', '1', ''), ('Shop Net', 'plainpass', '3', 'shop'), empty, empty, empty)
+            fresh()
+            check('an empty file: five empty profiles are made', (one(1, 'getallwifi.sh'), got('/profiles.ini')), ('||||||||||||||', ini(empty, empty, empty, empty, empty)))
+            put('/profiles.ini', saved)
+            check('getallwifi: SSIDs, priorities, ID strings of the saved profiles', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
+            check('getwifiprofile 0', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|hunter2pw|1|')
+            check('getwifiprofile 1: a name with a space, an ID string', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
             check('getwifiprofile 4: an empty slot', one(2, 'getwifiprofile.sh 4'), '4||||')
             check('getwifiprofile: bad or missing numbers not answered', (answers(2, 'getwifiprofile.sh '), answers(2, 'getwifiprofile.sh 5'), answers(2, 'getwifiprofile.sh 0 1')), ([], [], []))
+            check('reading does not change the file', got('/profiles.ini'), saved)
             check('getwifilist 1: nine names, no repeats, none hidden', one(1, 'getwifilist.sh 1 '), 'Net1|Net2|Net3|Net4|Net5|Net6|Net7|Net8|Net9')
             check('getwifilist 2: the rest', one(1, 'getwifilist.sh 2'), 'Net10|Net11|||||||')
             with open(tmp + '/scanmode', 'w') as f:
@@ -771,24 +787,51 @@ def main(binary):
             check('getwifilist: a first read of one network is read again, strongest first', one(1, 'getwifilist.sh 1 '), 'Strong|Only|Weak||||||')
             os.remove(tmp + '/scanmode')
             check('getwifilist: another page not answered', answers(1, 'getwifilist.sh 3'), [])
-            # after a dashboard save the listener cannot open the file itself: it is read with the command instead
-            os.rename(tmp + '/wpa.conf', tmp + '/wpa.root')
-            with open(tmp + '/readwpa.sh', 'w') as f:
-                f.write('#!/bin/sh\ncat %s/wpa.root\n' % tmp)
-            os.chmod(tmp + '/readwpa.sh', 0o755)
-            check('getallwifi: the file closed to us, read with the command', one(1, 'getallwifi.sh'), 'HomeNet|Shop Net||||1|3|||||shop|||')
-            check('getwifiprofile: the same', one(2, 'getwifiprofile.sh 1'), '1|Shop Net|plainpass|3|shop')
-            check('log: nothing about reading while it works', 'cannot be read' in open(tmp + '/log').read(), False)
-            # as the Beta's dashboard writes it: names and keys in hex, readable copies in comments
-            with open(tmp + '/wpa.root', 'w') as f:
-                f.write('network={\n\t#ssid="My Net 2"\n\tssid=4d79204e65742032\n\t#psk="hexnetpw"\n\tpsk=' + '0123456789abcdef' * 4 + '\n\tpriority=2\n}\n')
-            check('getallwifi: a name written in hex is decoded', one(1, 'getallwifi.sh'), 'My Net 2|||||2|||||||||')
-            check('getwifiprofile: with its password from the comment', one(2, 'getwifiprofile.sh 0'), '0|My Net 2|hexnetpw|2|')
-            os.remove(tmp + '/wpa.root')
-            check('getallwifi: neither way works, empty fields', one(1, 'getallwifi.sh'), '||||||||||||||')
-            check('log: and says why', 'the Wi-Fi settings cannot be read' in open(tmp + '/log').read(), True)
+            os.remove(tmp + '/profiles.ini')
+            check('no profiles file: empty fields, and why in the log', (one(1, 'getallwifi.sh'), 'cannot read ' + tmp + '/profiles.ini' in got('/log')), ('||||||||||||||', True))
+            fresh('# mine\n' + saved)
+            check('a file with comments is read and kept', (one(2, 'getwifiprofile.sh 0'), got('/profiles.ini')), ('0|HomeNet|hunter2pw|1|', '# mine\n' + saved))
             said = open(tmp + '/log').read()
-            check('log: Wi-Fi answers shown, passwords as xxxx', ('hunter2pw' in said, 'plainpass' in said, 'hexnetpw' in said, '0|HomeNet|xxxx|1|' in said, '1|Shop Net|xxxx|3|shop' in said, '4||||' in said, 'Net5' in said), (False, False, False, True, True, True, True))
+            check('log: Wi-Fi answers shown, passwords as xxxx', ('hunter2pw' in said, 'plainpass' in said, '0|HomeNet|xxxx|1|' in said, '1|Shop Net|xxxx|3|shop' in said, '4||||' in said, 'Net5' in said), (False, False, True, True, True, True))
+            # the Save buttons write the file and nothing else
+            fresh()
+
+            def press(command):
+                pub.publish('display/nextion-out', b'\xf0sudo /home/pi-star/TGIFSpot/' + command.encode())
+                time.sleep(0.6)
+
+            def slot(n):
+                return got('/profiles.ini').split('[Profile%d]\n' % n)[1].split('\n\n')[0]
+
+            press('savewifiprofile.sh 3 Stage1-Test dummypw77 0')            # as recorded 2026-12-13
+            check('Save: the chosen profile is written', slot(3), 'ssid=Stage1-Test\npassword=dummypw77\npriority=0\nid_str=None')
+            check('Save: Load reads it back', one(2, 'getwifiprofile.sh 3'), '3|Stage1-Test|dummypw77|0|None')
+            press('savewifiprofile.sh 2 "Two Words" "a&b/c\\1$d" 55')
+            check('Save: quoted words and odd characters are kept as typed', slot(2), 'ssid=Two Words\npassword=a&b/c\\1$d\npriority=55\nid_str=None')
+            press('savewifiprofile.sh 4 NoPri pw4')
+            check('Save without a priority: (10-n)*10+n', slot(4), 'ssid=NoPri\npassword=pw4\npriority=64\nid_str=None')
+            press('savewifiprofile.sh 0 HomeNet changedpw 9')
+            check('Save over a profile again', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|changedpw|9|None')
+            press('savewifiprofile.sh 1   ')
+            check('Save of blank fields clears the profile', slot(1), 'ssid=\npassword=\npriority=91\nid_str=None')
+            check('and the List line is blank', one(1, 'getallwifi.sh').split('|')[1], '')
+            before = got('/profiles.ini')
+            for bad in ('', ' 5 a b 1', ' x a b 1', ' 1 My Net pw 5'):
+                press('savewifiprofile.sh' + bad)
+            check('Save: no number, a wrong number or too many words changes nothing', got('/profiles.ini'), before)
+            press('savewifipri.sh 50 40 30 20 10')
+            check('savewifipri: the five priorities', [slot(n).split('\n')[2] for n in range(5)], ['priority=%d' % v for v in (50, 40, 30, 20, 10)])
+            press('savewifistr.sh a0 b1 c2 d3 e4')
+            check('savewifistr: the five ID strings', [slot(n).split('\n')[3] for n in range(5)], ['id_str=' + v for v in ('a0', 'b1', 'c2', 'd3', 'e4')])
+            check('and nothing else changed', slot(2), 'ssid=Two Words\npassword=a&b/c\\1$d\npriority=30\nid_str=c2')
+            press('savewifipri.sh 7 8 9')
+            check('three values: the rest are blanked, as the script does', [slot(n).split('\n')[2] for n in range(5)], ['priority=7', 'priority=8', 'priority=9', 'priority=', 'priority='])
+            before = got('/profiles.ini')
+            press('savewifipri.sh 1 2')
+            press('savewifistr.sh x y')
+            check('fewer than three values changes nothing', got('/profiles.ini'), before)
+            said = open(tmp + '/log').read()
+            check('log: saves shown, passwords as xxxx', ('dummypw77' in said, 'changedpw' in said, 'a&b' in said, 'saved profile 3 = Stage1-Test|xxxx|0|None' in said), (False, False, False, True))
         if ONLY:
             if 'stuck' in ONLY:
                 proc.terminate()                    # the recovery tests start a listener of their own

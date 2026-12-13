@@ -167,11 +167,12 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   settings, with the DMR network password the host file holds, if any) and OS / Pi-Star Info are filled in from the
   settings files, the programs' `-v` output and the OS files. Their save and load buttons are not supported yet. The
   listener's log shows each answer as sent, with any password as `xxxx`.
-* Wi-Fi page (read side): Load, the Wi-Fi Profiles List and Scan WiFi are filled in. Each network block in
-  `wpa_supplicant.conf` is a profile (up to five); the password shown is the plain one in the `#psk=` comment, never
-  the hash. Scan WiFi starts a scan and lists what it finds. Save, Single, Apply,
-  Reset Lan and Priority are not supported yet. The log shows these answers too, passwords as `xxxx`, so it names the
-  networks in range, your callsign and your DMR ID: look before you send it to anyone.
+* Wi-Fi page: Load, the Wi-Fi Profiles List and Scan WiFi are filled in, and the Save buttons work. As on Pi-Star 4,
+  they use the five profiles in `/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini`, which only the screen changes:
+  Wi-Fi set in the dashboard does not appear there. Save changes nothing else on the Pi. The file holds passwords and
+  is not deleted by remove. Scan WiFi starts a scan and lists what it finds. Single, Apply and Reset Lan are not
+  supported yet. The log shows these answers too, passwords as `xxxx`, so it names your
+  saved networks and those in range, your callsign and your DMR ID: look before you send it to anyone.
 * How this differs from the Pi-Star 4 scripts, and what is not done yet:
   [`nextion-screen/DIFFERENCES.md`](nextion-screen/DIFFERENCES.md).
 * Remove puts the display setting back and deletes what was added; the color file stays.
@@ -246,6 +247,10 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-13
+* Screen support: Wi-Fi Load and List show the profiles in `wifiprofiles.ini`, and the Save buttons write to it. The
+  screen support no longer reads the Pi's own Wi-Fi settings, and its sudo rule for that file is removed.
 
 ### 2026-12-12
 * Screen support: the Modes page's **Apply Mode** button works (see above).

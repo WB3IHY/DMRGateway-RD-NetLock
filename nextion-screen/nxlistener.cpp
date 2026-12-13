@@ -117,11 +117,10 @@ static std::string g_osRelease = "/etc/os-release";
 static std::string g_piRelease = "/etc/pistar-os-release";
 static std::string g_cpuInfo = "/proc/cpuinfo";
 static std::string g_memInfo = "/proc/meminfo";
-static std::string g_wpaConf = "/etc/wpa_supplicant/wpa_supplicant.conf";   // the Wi-Fi profiles: one network block each
 // Starting a scan needs root: the installer lets this program's user run the first command (sudoers); without that rule the
 // second, which only reads the scan the Pi already made, lists the connected network.
-// A dashboard save leaves the Wi-Fi file readable by root only: then it is read through the one sudoers rule for it
-static std::string g_wpaCmd = "sudo -n /bin/cat /etc/wpa_supplicant/wpa_supplicant.conf";
+// The saved Wi-Fi profiles the screen shows and saves, TGIF's file at its Pi-Star 4 place
+static std::string g_profiles = "/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini";
 static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
 static std::string g_applyCmd = "sudo -n /home/nextion-screen/nxapply.sh";
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
@@ -798,85 +797,228 @@ static std::string infoAnswer()
 	       field(withoutSpaces(lineStarting(g_piRelease, "Alpine Version")));
 }
 
-// The Wi-Fi page (2026-12-06). On Pi-Star 4 the five profiles lived in wifiprofiles.ini; the Beta has only wpa_supplicant.conf,
-// so each network block there is a profile, in file order. A password is read from the "#psk=" comment wpa_passphrase leaves.
+// The Wi-Fi page. As on Pi-Star 4, the five profiles saved in wifiprofiles.ini are what Load and List show and Save
+// writes. Nothing else changes the file: what is done in the dashboard does not reach it.
 struct WifiProfile {
 	std::string ssid, password, priority, id;
 };
 
-static std::string quoted(const std::string& value)
+// Without control characters, so that a value stays on its own line
+static std::string oneLine(const std::string& in)
 {
-	if (value.size() >= 2U && value.front() == '"' && value.back() == '"')
-		return value.substr(1, value.size() - 2U);
-	return value;
+	std::string out;
+	for (unsigned char c : in)
+		if (c >= 0x20U && c != 0x7FU)
+			out += (char)c;
+	return out;
 }
 
-// A network name is "quoted" text, or else its bytes in hex, which is how the dashboard writes it
-static std::string wifiName(const std::string& value)
+static bool readWhole(const std::string& path, std::string& text)
 {
-	if (value.empty() || value.size() % 2U != 0U || value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-		return quoted(value);
-	std::string name;
-	for (size_t i = 0U; i < value.size(); i += 2U)
-		name += char(::strtoul(value.substr(i, 2U).c_str(), nullptr, 16));
-	return name;
+	FILE* f = ::fopen(path.c_str(), "r");
+	if (f == nullptr)
+		return false;
+	text.clear();
+	char buf[1024];
+	size_t n;
+	while ((n = ::fread(buf, 1, sizeof(buf), f)) > 0U && text.size() < 65536U)
+		text.append(buf, n);
+	bool good = ::ferror(f) == 0 && ::feof(f) != 0;
+	::fclose(f);
+	return good;
 }
 
-static std::vector<WifiProfile> wifiProfiles()
+// Over the old contents and then cut to length: the file keeps its owner and mode, and we need no right to its folder
+static bool writeWhole(const std::string& path, const std::string& text)
 {
-	std::vector<WifiProfile> out;
-	bool piped = false;
-	FILE* f = ::fopen(g_wpaConf.c_str(), "r");
-	if (f == nullptr && !g_wpaCmd.empty()) {
-		std::string command = g_wpaCmd + " 2>/dev/null </dev/null";
-		f = ::popen(command.c_str(), "r");
-		piped = f != nullptr;
+	int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	bool good = ::write(fd, text.data(), text.size()) == (ssize_t)text.size() && ::ftruncate(fd, (off_t)text.size()) == 0 && ::fsync(fd) == 0;
+	::close(fd);
+	return good;
+}
+
+typedef std::vector<std::string> Lines;
+
+static Lines splitLines(const std::string& text)
+{
+	Lines out;
+	for (size_t from = 0U; from < text.size();) {
+		size_t end = text.find('\n', from);
+		if (end == std::string::npos)
+			end = text.size();
+		out.push_back(text.substr(from, end - from));
+		from = end + 1U;
 	}
-	const char* failed = "the Wi-Fi settings cannot be read, so Load and List show nothing: run the screen install again";
-	if (f == nullptr) {
-		say("%s", failed);
+	return out;
+}
+
+// The line of [Profile<slot>]'s key, or the number of lines if it has none. header gets the section's line.
+static size_t profileLine(const Lines& lines, unsigned slot, const char* key, size_t& header)
+{
+	std::string section = "[Profile" + std::to_string(slot) + "]";
+	header = lines.size();
+	bool inside = false;
+	for (size_t i = 0U; i < lines.size(); i++) {
+		const std::string& l = lines[i];
+		if (!l.empty() && l[0] == '[') {
+			inside = l.compare(0, section.size(), section) == 0;
+			if (inside)
+				header = i;
+		} else if (inside && l.compare(0, ::strlen(key), key) == 0) {
+			size_t at = l.find_first_not_of(' ', ::strlen(key));
+			if (at != std::string::npos && l[at] == '=')
+				return i;
+		}
+	}
+	return lines.size();
+}
+
+static std::string profileValue(const Lines& lines, unsigned slot, const char* key)
+{
+	size_t header, at = profileLine(lines, slot, key, header);
+	if (at == lines.size())
+		return "";
+	std::string value = lines[at].substr(lines[at].find('=') + 1U);
+	size_t from = value.find_first_not_of(' ');
+	return from == std::string::npos ? "" : oneLine(value.substr(from));
+}
+
+static void setProfileValue(Lines& lines, unsigned slot, const char* key, const std::string& value)
+{
+	size_t header, at = profileLine(lines, slot, key, header);
+	std::string line = std::string(key) + "=" + value;
+	if (at < lines.size())
+		lines[at] = line;
+	else if (header < lines.size())
+		lines.insert(lines.begin() + (long)header + 1, line);
+	else {
+		lines.push_back("[Profile" + std::to_string(slot) + "]");
+		lines.push_back(line);
+	}
+}
+
+static std::mutex g_profilesLock;                      // one reader or writer of the file at a time
+
+static bool writeProfiles(const Lines& lines)
+{
+	std::string out;
+	for (const std::string& l : lines)
+		out += l + "\n";
+	if (writeWhole(g_profiles, out))
+		return true;
+	say("cannot write %s (%s): run the screen install again", g_profiles.c_str(), ::strerror(errno));
+	return false;
+}
+
+// Makes the five empty profiles in a file with nothing in it
+static void prepareProfiles()
+{
+	std::lock_guard<std::mutex> lock(g_profilesLock);
+	std::string text;
+	if (!readWhole(g_profiles, text) || text.find_first_not_of(" \t\r\n") != std::string::npos)
+		return;
+	Lines lines;
+	for (unsigned n = 0U; n < 5U; n++)
+		for (const std::string& l : {"[Profile" + std::to_string(n) + "]", std::string("ssid="), std::string("password="),
+					     std::string("priority="), std::string("id_str="), std::string()})
+			lines.push_back(l);
+	writeProfiles(lines);
+}
+
+static std::vector<WifiProfile> savedProfiles()
+{
+	prepareProfiles();
+	std::vector<WifiProfile> out(5U);
+	std::string text;
+	if (!readWhole(g_profiles, text)) {
+		say("cannot read %s (%s), so Load and List show nothing: run the screen install again", g_profiles.c_str(), ::strerror(errno));
 		return out;
 	}
-	char line[300];
-	bool inside = false;
-	while (::fgets(line, sizeof(line), f) != nullptr) {
-		std::string text(line, ::strcspn(line, "\r\n"));
-		size_t first = text.find_first_not_of(" \t");
-		text = first == std::string::npos ? "" : text.substr(first);
-		if (text.empty())
-			continue;
-		if (!inside) {
-			if (text.compare(0, 8, "network=") == 0 && text.find('{') != std::string::npos) {
-				inside = true;
-				out.push_back(WifiProfile());
-			}
-			continue;
-		}
-		if (text[0] == '}') {
-			inside = false;
-			continue;
-		}
-		WifiProfile& w = out.back();
-		bool plain = text.compare(0, 5, "#psk=") == 0;
-		size_t eq = text.find('=');
-		if (eq == std::string::npos || (text[0] == '#' && !plain))
-			continue;
-		size_t begin = plain ? 1U : 0U;
-		std::string key = text.substr(begin, eq - begin), value = text.substr(eq + 1U);
-		if (key == "ssid")
-			w.ssid = field(wifiName(value));
-		else if (key == "priority")
-			w.priority = numeric(value);
-		else if (key == "id_str")
-			w.id = field(quoted(value));
-		else if (key == "psk" && (plain || (w.password.empty() && value[0] == '"')))
-			w.password = field(quoted(value));     // a hashed psk is not a password: left out
-	}
-	if (!piped)
-		::fclose(f);
-	else if (::pclose(f) != 0)
-		say("%s", failed);
+	Lines lines = splitLines(text);
+	for (unsigned n = 0U; n < 5U; n++)
+		out[n] = WifiProfile{field(profileValue(lines, n, "ssid")), field(profileValue(lines, n, "password")),
+				     field(profileValue(lines, n, "priority")), field(profileValue(lines, n, "id_str"))};
 	return out;
+}
+
+// A command's arguments as Pi-Star 4's shell splits them: at spaces, with double quotes holding words together. The
+// scripts strip any quote left over.
+static std::vector<std::string> shellWords(const std::string& args)
+{
+	std::vector<std::string> words;
+	std::string word;
+	bool quoted = false, any = false;
+	for (char c : args) {
+		if (c == '"') {
+			quoted = !quoted;
+			any = true;
+		} else if (c == ' ' && !quoted) {
+			if (any)
+				words.push_back(word);
+			word.clear();
+			any = false;
+		} else if ((unsigned char)c >= 0x20U && c != 0x7F) {
+			word += c;
+			any = true;
+		}
+	}
+	if (any)
+		words.push_back(word);
+	return words;
+}
+
+// The Save buttons, as savewifiprofile.sh, savewifipri.sh and savewifistr.sh: they write wifiprofiles.ini and nothing
+// else.
+static void saveWifi(const std::string& script, const std::string& args)
+{
+	std::vector<std::string> words = shellWords(args);
+	bool one = script == "savewifiprofile";
+	if (one) {
+		if (words.empty() || words[0].size() != 1U || words[0][0] < '0' || words[0][0] > '4') {
+			say("savewifiprofile: nothing saved: no profile number 0 to 4");
+			return;
+		}
+		if (words.size() > 4U) {
+			say("savewifiprofile: nothing saved: too many words. A network name or password with a space cannot be sent");
+			return;
+		}
+	} else if (words.size() < 3U) {
+		say("%s: nothing saved: fewer than three values", script.c_str());
+		return;
+	}
+
+	prepareProfiles();
+	std::lock_guard<std::mutex> lock(g_profilesLock);
+	std::string text;
+	if (!readWhole(g_profiles, text)) {
+		say("%s: nothing saved: cannot read %s (%s): run the screen install again", script.c_str(), g_profiles.c_str(), ::strerror(errno));
+		return;
+	}
+	Lines lines = splitLines(text);
+	words.resize(5U);
+	if (one) {
+		unsigned n = (unsigned)(words[0][0] - '0');
+		// no priority sent: profile 0 gets 100, then 91, 82, 73, 64
+		std::string priority = words[3].empty() ? std::to_string((10U - n) * 10U + n) : std::to_string(::atoi(words[3].c_str()));
+		setProfileValue(lines, n, "ssid", words[1]);
+		setProfileValue(lines, n, "password", words[2]);
+		setProfileValue(lines, n, "priority", priority);
+		setProfileValue(lines, n, "id_str", "None");
+		if (writeProfiles(lines))
+			say("savewifiprofile: saved profile %u = %s|%s|%s|None", n, field(words[1]).c_str(),
+			    words[2].empty() ? "" : "xxxx", priority.c_str());
+		return;
+	}
+	const char* key = script == "savewifipri" ? "priority" : "id_str";
+	std::string shown;
+	for (unsigned n = 0U; n < 5U; n++) {
+		setProfileValue(lines, n, key, words[n]);
+		shown += (n > 0U ? "|" : "") + field(words[n]);
+	}
+	if (writeProfiles(lines))
+		say("%s: saved %s = %s", script.c_str(), key, shown.c_str());
 }
 
 // The one character the screen sends after the script name, else empty
@@ -894,18 +1036,17 @@ static std::string wifiProfileAnswer(const std::string& args)
 	char n = oneArgument(args);
 	if (n < '0' || n > '4')
 		return "";
-	std::vector<WifiProfile> all = wifiProfiles();
-	WifiProfile w = (unsigned)(n - '0') < all.size() ? all[n - '0'] : WifiProfile();
+	WifiProfile w = savedProfiles()[n - '0'];
 	return std::string(1, n) + "|" + w.ssid + "|" + w.password + "|" + w.priority + "|" + w.id;
 }
 
 // getallwifi.sh (List): five SSIDs, five priorities, five ID strings
 static std::string allWifiAnswer()
 {
-	std::vector<WifiProfile> all = wifiProfiles();
+	std::vector<WifiProfile> all = savedProfiles();
 	std::string ssids, priorities, ids;
 	for (unsigned n = 0U; n < 5U; n++) {
-		WifiProfile w = n < all.size() ? all[n] : WifiProfile();
+		const WifiProfile& w = all[n];
 		ssids += w.ssid + "|";
 		priorities += w.priority + "|";
 		ids += w.id + (n < 4U ? "|" : "");
@@ -1398,6 +1539,11 @@ static bool onButton(const std::string& command)
 		g_callPage = false;
 		return true;
 	}
+	if (c.script == "savewifiprofile" || c.script == "savewifipri" || c.script == "savewifistr") {
+		noteForm(c);
+		saveWifi(c.script, c.args);
+		return true;
+	}
 	if (c.script == "setallmode") {
 		noteForm(c);
 		applyModes(c.args);
@@ -1840,9 +1986,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-P")) g_piRelease = argv[i + 1];
 		else if (!::strcmp(argv[i], "-C")) g_cpuInfo = argv[i + 1];
 		else if (!::strcmp(argv[i], "-M")) g_memInfo = argv[i + 1];
-		else if (!::strcmp(argv[i], "-W")) { g_wpaConf = argv[i + 1]; g_wpaCmd.clear(); }
-		else if (!::strcmp(argv[i], "-K")) g_wpaCmd = argv[i + 1];      // after -W
 		else if (!::strcmp(argv[i], "-S")) { g_scanCmd = argv[i + 1]; g_scanFallback.clear(); g_scanRetryMs = 0; }
+		else if (!::strcmp(argv[i], "-F")) g_profiles = argv[i + 1];
 		else if (!::strcmp(argv[i], "-X")) g_applyCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
@@ -1904,6 +2049,7 @@ int main(int argc, char** argv)
 
 	say("started, heartbeat every %d s", seconds);
 	say("Screen colors from %s, if it is there", g_themes.front().c_str());
+	prepareProfiles();
 	while (g_run) {
 		if (!g_callPage) {
 			toScreen("MMDVM.status.val=24");

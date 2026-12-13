@@ -29,7 +29,6 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 | `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes) |
 | `getLH8.sh` | Looks up YSF callers on hamdb.org | No lookup |
 | `getLH1.sh` | First and last name | First name |
-| `getwifiprofile.sh`, `getallwifi.sh` | From `wifiprofiles.ini` | From the Pi's own Wi-Fi settings |
 
 Seen on the main page (photos of both, 12-12), not from the listener:
 
@@ -48,6 +47,26 @@ Seen on the main page (photos of both, 12-12), not from the listener:
 * The screen sends six values, the sixth from its M17 button. The script uses the sixth for POCSAG and a seventh
   for M17, so on Pi-Star 4 the M17 button switches POCSAG. Pi-Star 5 has no M17 mode, so the listener leaves it out.
 * The result is one `setallmode:` line in the log.
+
+## The saved Wi-Fi profiles (`wifiprofiles.ini`)
+
+Load and List (`getwifiprofile.sh`, `getallwifi.sh`) read the file, as the scripts do, and only the screen changes it.
+Networks added, changed or removed in the Pi-Star 5 dashboard do not reach it (ruled by VE3RD, 2026-12-13).
+Pi-Star 5 adds:
+
+* A file that is missing is created, with five empty profiles. A file already there, for example copied from a Pi-4,
+  is read as it is. So a new Pi-5 shows nothing in Load and List until a profile is saved on the screen.
+* It is owned by `pi-star`, group `nobody` (the listener), mode 660: it holds Wi-Fi passwords.
+
+The Save buttons (`savewifiprofile.sh`, `savewifipri.sh`, `savewifistr.sh`) write the file and nothing else, as
+the scripts do, including the priority used when none is sent, `id_str=None` on each profile Save, and nothing done
+for fewer than three priorities or ID strings. Where Pi-Star 5 differs:
+
+* What is typed is written as it is. The scripts' `sed` mangles a password holding `&`, `/` or `\`.
+* A profile Save with more than four words (a name or password with a space, sent without quotes) saves nothing
+  and says so in the log. Pi-Star 4 saves the wrong words.
+* A missing or wrong profile number saves nothing.
+* Every Save is written to the log, the password as `xxxx`.
 
 ## Other differences, on purpose or needed by Pi-Star 5
 
@@ -86,7 +105,7 @@ fields of `getsystem.sh` and `getpiprofile.sh`.
 
 The log shows each of these as `ignored:` if the screen asks for it. Names are from the current screen file.
 
-* Wi-Fi: `savewifiprofile`, `savewifipri`, `savewifistr`, `setwifi`, `setwifi2`, `resetpw`
+* Wi-Fi: `setwifi`, `setwifi2`, `resetpw`
 * Profiles: `activateprofile`, `saveprofile`, `getprofile`, `getprofilelist`, `getprofileaddresses`
 * Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`, `setmodecolor`,
   `SaveButton_mmdvm`, `updatepiconfig`

@@ -61,7 +61,9 @@ def main(shell):
         check('no user list: setting untouched', 'DMRIdFile=%s\n' % stock in read(ini), True)
         check('no user list: display left running', shown.poll(), None)
         check('the sudo rule is written at start', (read(t + '/rule').count('NOPASSWD'), t + '/nxapply.sh apply *' in read(t + '/rule'),
-              oct(os.stat(t + '/rule').st_mode & 0o777)), (3, True, '0o440'))
+              oct(os.stat(t + '/rule').st_mode & 0o777)), (2, True, '0o440'))
+        check('the profiles file is made, for owner and listener',
+              (read(t + '/wifiprofiles.ini'), oct(os.stat(t + '/wifiprofiles.ini').st_mode & 0o777)), ('', '0o660'))
         check('no user list: said once', read(log).count('no usable user list'), 1)
         check('listener started once', len(read(t + '/started').split()), 1)
         check('no list: asked for once, not again at once', read(t + '/fetched').split(), [t + '/user.csv'])
@@ -84,11 +86,14 @@ def main(shell):
         watch.terminate()
         watch.wait(3)
         os.remove(t + '/fetched')
+        write(t + '/wifiprofiles.ini', '[Profile0]\nssid=Mine\n', 0o644)
         write(t + '/list.checked', '')
         env['NX_RETRY'] = '0'
         os.remove(t + '/started')
         watch = subprocess.Popen([shell, HERE + '/../nxwatch.sh'], env=env)
         time.sleep(2.5)
+        check('a profiles file already there: contents kept, mode set', (read(t + '/wifiprofiles.ini'), oct(os.stat(t + '/wifiprofiles.ini').st_mode & 0o777)),
+              ('[Profile0]\nssid=Mine\n', '0o660'))
         check('list checked just now: no download', read(t + '/fetched'), '')
         old = time.time() - 40 * 3600
         os.utime(t + '/list.checked', (old, old))

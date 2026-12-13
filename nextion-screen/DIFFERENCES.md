@@ -19,6 +19,21 @@ we do for Pi-Star 5.
 | Settings in `/etc/mmdvmhost`, `/etc/dmrgateway` | `/etc/mmdvmhost/` is a folder; the gateway settings are in `/etc/dmrclients/DMRGateway.ini` |
 | `mmdvmhost.service restart` | Changes go through the Pi-Star 5 dashboard, which restarts what it needs |
 
+## Differences to fix (rule 1)
+
+The screen shows something else on Pi-Star 5 than the script would give it.
+
+| Script | Pi-Star 4 script answers | Pi-Star 5 listener answers |
+|---|---|---|
+| `gettemp.sh` | `45.3C\|113.5F`: Celsius first, with units | `113.5   45.3`: Fahrenheit first, no units |
+| `getcolorset.sh <set> <page>` | Third field is the page name | Third field is `NA` |
+| `getcolorset.sh <set>` | Set number, empty, color name | Set number, empty, `NA` |
+| `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only |
+| `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes) |
+| `getLH8.sh` | Looks up YSF callers on hamdb.org | No lookup |
+| `getLH1.sh` | First and last name | First name |
+| `getwifiprofile.sh`, `getallwifi.sh` | From `wifiprofiles.ini` | From the Pi's own Wi-Fi settings |
+
 ## Apply Mode (`setallmode.sh`)
 
 * Goes through the dashboard instead of editing the settings file. It needs the dashboard login, saved once:
@@ -27,28 +42,35 @@ we do for Pi-Star 5.
   DMR, D-Star, System Fusion, P25 and NXDN.
 * The script sets each mode's Network switch as well. The listener leaves that to the dashboard. Not yet checked
   for every mode.
-* M17 is left out: Pi-Star 5 has no M17 mode. (The script uses the screen's sixth value, its M17 button, for
-  POCSAG.)
+* The screen sends six values, the sixth from its M17 button. The script uses the sixth for POCSAG and a seventh
+  for M17, so on Pi-Star 4 the M17 button switches POCSAG. Pi-Star 5 has no M17 mode, so the listener leaves it out.
 * The result is one `setallmode:` line in the log.
 
-## Other requests that change something
+## Other differences, on purpose or needed by Pi-Star 5
 
 | Script | Pi-Star 5 |
 |---|---|
-| `releasetg.sh` | Same web request. The TGIF network is found by its address, `tgif.network`, not by its name |
-| `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends the heartbeat again |
-| `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh` | Write to `ColorThemes.ini`. Only values on lines already in the file change |
+| `releasetg.sh` | Same web request. The ID is the one of the gateway network with address `tgif.network` |
+| `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends the heartbeat again. (The script is not in the package, so it was not compared) |
+| `getallmodecolors.sh` | For the Colors 1 page, M17's pair is sent first, because that page fills its boxes from the second pair |
+| `getversions.sh` | The display program is MMDVM-Display, not NextionDriver |
+| `getnextion.sh` | The last field (the repository tag) is empty |
+| `getsystem.sh`, `getpiprofile.sh` | Frequencies may come from the `[Modem]` section |
+| `getinfo.sh` | The processor field is the Pi's model name |
+| `getwifilist.sh` | Names are kept as they are, strongest first, no repeats |
 
-## Pages that only show information
+## Same result
 
-| Page | Pi-Star 5 |
-|---|---|
-| Colors | From `ColorThemes.ini` |
-| Modes | From `MMDVM-Host.ini` |
-| Last 8 Heard and detail | Calls heard since the listener started, not from the log files |
-| Top line (network) | From what the gateway publishes; `NA` when the gateway is not running |
-| Wi-Fi Load and List | **From the Pi's own Wi-Fi settings, not `wifiprofiles.ini`. To be changed (rule 1)** |
-| Profiles | **The current settings only, not the saved ones in `profiles.ini`. To be changed (rule 1)** |
+`getallmodes.sh`, `getallmodehang.sh`, `getgate.sh`, `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh`, and the
+fields of `getsystem.sh` and `getpiprofile.sh`.
+
+## Noticed in the scripts (for Pi-Star 4)
+
+* `releasetg.sh`: the test `[ Net1 = "TGIF_Network" ]` compares the word `Net1`, not its value, so it never matches.
+  Through the gateway the ID is then always that of network 4.
+* `getwifilist.sh`: `tr -d "x00"` removes every `x` and `0` from network names. The second page reads line 12 and
+  then line 13 into the same field, and repeats line 16.
+* `setallmode.sh`: see Apply Mode above.
 
 ## Added on Pi-Star 5
 
@@ -70,7 +92,7 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
   `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`,
   `getuserinfo`
 
-## Still to check
+## How this was checked
 
-Apply Mode has been compared with its script line by line. The other entries come from how the listener was built
-and have not all been compared again with the current scripts.
+The listener's code was read against the scripts in the package of 2026-12-12 (`fa9da44`). The two were not run
+side by side on the same data.

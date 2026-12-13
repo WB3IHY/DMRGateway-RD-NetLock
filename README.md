@@ -253,6 +253,7 @@ trunking.
   rule they need. The rule is now put back whenever the screen service starts.
 * Screen support: fixed the main page reloading over and over. The stuck-screen recovery now waits 3 s, and does
   not load the page a second time unless a call has come in between.
+* Screen support: the Colors pages are now sent the page's or color set's name, as the Pi-Star 4 script sends it.
 
 ### 2026-12-11
 * Screen support: `/var/log/nextion-screen.log` now shows the Wi-Fi, Profiles and System Parameters answers too, with

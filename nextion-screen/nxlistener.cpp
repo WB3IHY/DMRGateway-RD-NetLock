@@ -501,6 +501,8 @@ static std::string number(const std::string& value)
 
 // getcolorset.sh <theme> [<page>]: theme|split|NA|CB1|CT1|CB2|CT2, as the Pi-Star 4 script printed it. With a page name
 // the theme is the one that page's section names, and the first argument does not count.
+static std::string field(const std::string& in);
+
 static std::string colorSet(const std::string& args)
 {
 	std::vector<std::string> word(1);
@@ -515,19 +517,27 @@ static std::string colorSet(const std::string& args)
 	word.resize(2);
 
 	FILE* f = openThemes();
-	if (f == nullptr)
-		return "||NA||||";                           // the screen keeps its own colors
+	if (f == nullptr) {                              // the screen keeps its own colors
+		for (const char* page : COLOR_PAGES)
+			if (word[1] == page)
+				return std::string("||") + page + "||||";
+		return "||NA||||";
+	}
 
 	std::string theme, split;
-	if (word[1].empty())
+	std::string name;                                // the page asked about, or the color set's name
+	if (word[1].empty()) {
 		theme = number(word[0]);
-	else
+		if (!theme.empty())
+			name = field(iniValue(f, "Theme" + theme, "Color"));
+	} else
 		for (const char* page : COLOR_PAGES)
 			if (word[1] == page) {
 				theme = number(iniValue(f, page, "Theme"));
 				split = number(iniValue(f, page, "Split"));
+				name = page;
 			}
-	std::string out = theme + "|" + split + "|NA";
+	std::string out = theme + "|" + split + "|" + (name.empty() ? "NA" : name);
 	for (const char* key : {"CB1", "CT1", "CB2", "CT2"})
 		out += "|" + (theme.empty() ? "" : number(iniValue(f, "Theme" + theme, key)));
 	::fclose(f);

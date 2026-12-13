@@ -597,7 +597,7 @@ def main(binary):
             def colors(args):
                 got = answers(3, 'getcolorset.sh' + args)
                 return got[0].split('"')[1] if got else None
-            check('colors: no file, an empty answer', colors(' 0 MMDVM '), '||NA||||')
+            check('colors: no file, an empty answer', colors(' 0 MMDVM '), '||MMDVM||||')
             with open(tmp + '/themes', 'wb') as f:
                 f.write(b'\r\n[MMDVM]\r\nTheme=4\r\nSplit=1\r\n[DMR]\r\n Theme = 5 \r\nSplit=0\r\n\t\r\n[D-Star]\r\nTheme=1\r\n'
                         b'[YSF]\r\nTheme=99\r\nSplit=1\r\n[P25]\r\nTheme=8\r\nSplit=1\r\n'
@@ -606,13 +606,14 @@ def main(binary):
                         b'[Theme5]\r\nCB1=63488\r\nCT1=65504\r\nCB2=65504\r\nCT2=63588\r\n'
                         b'[Theme8]\r\nCB1=70000\r\nCT1=1"x\r\nCB2=31\r\n')
             for label, args, want in [
-                    ('the idle page, as the screen sends it', ' 0 MMDVM ', '4|1|NA|2047|14|14|2047'),
-                    ('the DMR page, spaces around =', ' 0 DMR ', '5|0|NA|63488|65504|65504|63588'),
-                    ('D-Star, no Split', ' 0 D-Star', '1||NA|0|65535|65535|0'),
-                    ('a theme by number', ' 4', '4||NA|2047|14|14|2047'),
-                    ('a theme the file lacks', ' 0 YSF', '99|1|NA||||'),
-                    ('values that are not colors are left out', ' 0 P25', '8|1|NA|||31|'),
-                    ('a page the file lacks', ' 0 M17', '||NA||||'),
+                    ('the idle page, as the screen sends it', ' 0 MMDVM ', '4|1|MMDVM|2047|14|14|2047'),
+                    ('the DMR page, spaces around =', ' 0 DMR ', '5|0|DMR|63488|65504|65504|63588'),
+                    ('D-Star, no Split', ' 0 D-Star', '1||D-Star|0|65535|65535|0'),
+                    ('a theme by number', ' 4', '4||Blue|2047|14|14|2047'),
+                    ('a color set with no name', ' 5', '5||NA|63488|65504|65504|63588'),
+                    ('a theme the file lacks', ' 0 YSF', '99|1|YSF||||'),
+                    ('values that are not colors are left out', ' 0 P25', '8|1|P25|||31|'),
+                    ('a page the file lacks', ' 0 M17', '||M17||||'),
                     ('an unknown page', ' 4 Theme4', '||NA||||'),
                     ('no argument', '', '||NA||||')]:
                 check('colors: ' + label, colors(args), want)
@@ -652,7 +653,7 @@ def main(binary):
             saves(b'\xf1' + folder + b'setcolorset.sh 1 7 8 9 10')
             want = want.replace(b'CB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0', b'CB1=7\r\nCT1=8\r\nCB2=9\r\nCT2=10')
             check('save a color set: the last line has no line end', themes(), want)
-            check('the saved set is what is read back', colors(' 0'), '0||NA|34580|0|0|2047')
+            check('the saved set is what is read back', colors(' 0'), '0||Original|34580|0|0|2047')
             for label, sent in [('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
                                 ('not a split', b'setmodesplit.sh 1 2 1 1 1 1 1'), ('not a color', b'setcolorset.sh 0 70000 0 0 0'),
                                 ('not a number', b'setcolorset.sh 0 1;reboot 0 0 0'), ('no arguments', b'setcolorset.sh '),
@@ -667,7 +668,7 @@ def main(binary):
             saves(b'\xf0' + folder + b'setmodeset.sh 4 4 4 4 5 1 2')
             check('save without a color file: none is made', os.path.exists(tmp + '/themes'), False)
             check('all mode colors: no file, every field empty', (modes(1), modes(3)), ('|' * 13, '|' * 13))
-            check('colors: the file gone again', colors(' 0 MMDVM '), '||NA||||')
+            check('colors: the file gone again', colors(' 0 MMDVM '), '||MMDVM||||')
 
         if wanted('modes'):
             # the Modes page: MMDVM-Host.ini is read at each request

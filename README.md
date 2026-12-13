@@ -155,8 +155,13 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   and saving stops, run `colors-on` again to restore that permission.
 * The Modes page shows which modes are on: the listener answers its two requests (which modes are enabled, and the
   hang times) from `/etc/mmdvmhost/MMDVM-Host.ini`, read each time. The page holds off the display program, so the
-  answers go to the screen's serial port, as above. Its **Apply Mode** button is not supported yet: the listener
-  logs `ignored:` and changes nothing.
+  answers go to the screen's serial port, as above.
+* **Apply Mode** (Modes page) changes DMR, D-Star, System Fusion, P25 and NXDN as the page's buttons show them, through
+  the dashboard, so screen and dashboard agree. M17 has no mode on Pi-Star 5 and is left out. It needs the dashboard
+  login saved once, in a file only root can read: `sudo sh /home/nextion-screen/nxapply.sh password` (`forget`
+  deletes it). Run it again after changing the dashboard password. The outcome is one line in
+  `/var/log/nextion-screen.log`, beginning `setallmode:`; the screen itself shows no message. If the dashboard refuses
+  the saved password it is not tried again until you save it again.
 * Auxiliary Menu pages: DMRGateway (which gateway networks are on, their names and the host's address), System
   Parameters (offsets, frequencies, DMR ID, callsign, versions), Nextion Parameters (brightness), Profiles (the current
   settings, with the DMR network password the host file holds, if any) and OS / Pi-Star Info are filled in from the
@@ -239,6 +244,11 @@ cross-mode, XLX. **Not tested at all:** duplex, dynamic talkgroup rules, voice a
 trunking.
 
 ## Changes
+
+### 2026-12-12
+* Screen support: the Modes page's **Apply Mode** button works (see above).
+* Screen support: fixed the Wi-Fi page's Load, List and Scan stopping after a Pi-Star update, which removed the sudo
+  rule they need. The rule is now put back whenever the screen service starts.
 
 ### 2026-12-11
 * Screen support: `/var/log/nextion-screen.log` now shows the Wi-Fi, Profiles and System Parameters answers too, with

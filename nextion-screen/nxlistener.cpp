@@ -33,7 +33,9 @@
  * Without the file the answers are empty and the screen keeps its own colors.
  *
  * The Modes page: getallmodes (Enable of 7 modes) and getallmodehang (ModeHang of 12 sections) are answered from MMDVM-Host.ini
- * (-H), read at each request. Apply Mode (setallmode) is not handled yet.
+ * (-H), read at each request. Apply Mode (setallmode) sends six values (DMR, D-Star, YSF, P25, NXDN, M17: 1, 0, or
+ * blank for a button not touched). The first five are handed to nxapply.sh (-X), which changes them through the
+ * dashboard and logs the outcome; this Pi-Star has no M17 mode.
  *
  * The Auxiliary Menu pages (2026-12-06): getgate (DMRGateway page), getsystem and getversions (System Parameters),
  * getnextion (Nextion Parameters), getpiprofile (Profiles) and getinfo (OS / Pi-Star Info) are answered from the host,
@@ -77,6 +79,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <vector>
@@ -118,6 +121,7 @@ static std::string g_wpaConf = "/etc/wpa_supplicant/wpa_supplicant.conf";   // t
 // A dashboard save leaves the Wi-Fi file readable by root only: then it is read through the one sudoers rule for it
 static std::string g_wpaCmd = "sudo -n /bin/cat /etc/wpa_supplicant/wpa_supplicant.conf";
 static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
+static std::string g_applyCmd = "sudo -n /home/nextion-screen/nxapply.sh";
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
 static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
@@ -1302,6 +1306,61 @@ static void noteNotUnderstood(const std::string& text)
 		say("not understood, ignored: \"%s\" (arguments not shown): correct it in the screen file", word.c_str());
 }
 
+// Runs the helper for Apply Mode without waiting: it takes several seconds, and restarts the radio's programs. The
+// values are only "0", "1" and "_", so they are safe in a shell command. Its one line of outcome goes to our log.
+static void startApply(const std::string& values)
+{
+	std::string command = g_applyCmd + " apply" + values +
+			" || echo 'setallmode: FAILED: the helper could not be run: run the screen install again'";
+	::fflush(nullptr);
+	pid_t child = ::fork();
+	if (child == 0) {
+		if (::fork() == 0) {                        // a grandchild: nothing is left to wait for
+			for (int fd = 3; fd < 1024; fd++)
+				::close(fd);                        // not the run-once guard or the broker's connection
+			::execl("/bin/sh", "sh", "-c", command.c_str(), (char*)nullptr);
+		}
+		::_exit(0);
+	}
+	if (child < 0)
+		say("setallmode: FAILED: cannot start the helper");
+	else
+		::waitpid(child, nullptr, 0);
+}
+
+// setallmode, then six values with one space before each, blank for a button not touched; trailing blanks are gone
+static void applyModes(const std::string& args)
+{
+	std::vector<std::string> value;
+	for (size_t at = 0; at < args.size() && args[at] == ' ';) {
+		size_t next = args.find(' ', at + 1U);
+		value.push_back(args.substr(at + 1U, next == std::string::npos ? next : next - at - 1U));
+		at = next;
+	}
+	bool fine = value.size() <= 6U;
+	for (const std::string& v : value)
+		fine = fine && (v.empty() || v == "0" || v == "1");
+	if (!fine) {
+		say("ignored: setallmode (arguments not understood)");
+		return;
+	}
+	value.resize(6U);
+	if (!value[5].empty())
+		say("setallmode: M17 is not a mode on this Pi-Star, left out");
+	std::string values;
+	bool any = false;
+	for (size_t i = 0; i < 5U; i++) {
+		values += " " + (value[i].empty() ? std::string("_") : value[i]);
+		any = any || !value[i].empty();
+	}
+	if (!any) {
+		say("setallmode: no mode button was touched: nothing to change");
+		return;
+	}
+	say("setallmode:%s (DMR D-Star YSF P25 NXDN, _ = untouched): applying", values.c_str());
+	startApply(values);
+}
+
 // Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
 static bool onButton(const std::string& command)
 {
@@ -1317,6 +1376,11 @@ static bool onButton(const std::string& command)
 	if (c.script == "restartMMDVM" && c.args.empty()) {
 		noteForm(c);
 		g_callPage = false;
+		return true;
+	}
+	if (c.script == "setallmode") {
+		noteForm(c);
+		applyModes(c.args);
 		return true;
 	}
 	if (c.script == "setcolorset" || c.script == "setmodeset" || c.script == "setmodesplit") {
@@ -1759,6 +1823,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-W")) { g_wpaConf = argv[i + 1]; g_wpaCmd.clear(); }
 		else if (!::strcmp(argv[i], "-K")) g_wpaCmd = argv[i + 1];      // after -W
 		else if (!::strcmp(argv[i], "-S")) { g_scanCmd = argv[i + 1]; g_scanFallback.clear(); g_scanRetryMs = 0; }
+		else if (!::strcmp(argv[i], "-X")) g_applyCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}

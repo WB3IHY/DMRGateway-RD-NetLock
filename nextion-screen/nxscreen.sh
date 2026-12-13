@@ -42,7 +42,7 @@ do_install() {
 		install -m 644 "$list" "$D/user.csv"
 		[ ! -f "$from/list.checked" ] || cp -p "$from/list.checked" "$D/list.checked"
 	fi
-	for f in nxwatch.sh nxlist.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
+	for f in nxwatch.sh nxlist.sh nxrules.sh nxapply.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
 		[ "$HERE" = "$D" ] || install -m 755 "$HERE/$f" "$D/$f"
 	done
 	if [ ! -d "$PERIODIC" ]; then
@@ -55,19 +55,15 @@ do_install() {
 	install -m 755 "$D/nextion-screen.cron" "$PERIODIC/15min/nextion-screen"
 	install -m 755 "$D/nextion-screen.cron" /etc/periodic/15min/nextion-screen
 	install -m 755 "$D/nextion-screen.init" /etc/init.d/nextion-screen
-	# Scan WiFi needs root to start a scan, and the Wi-Fi file is root's alone after a dashboard save. These let the
-	# listener's user run those two commands and nothing else.
-	rule=/etc/sudoers.d/nextion-screen
-	if [ -d /etc/sudoers.d ] && command -v visudo >/dev/null; then
-		printf 'nobody ALL=(root) NOPASSWD: %s\n' '/usr/sbin/iwlist wlan0 scanning' \
-			'/bin/cat /etc/wpa_supplicant/wpa_supplicant.conf' >"$rule.new"
-		chmod 440 "$rule.new"
-		if visudo -c -f "$rule.new" >/dev/null 2>&1; then mv "$rule.new" "$rule"; else rm -f "$rule.new"; say "Note: the Wi-Fi scan will only list the connected network, and Load and List may show nothing."; fi
-	fi
+	# What the listener's user may run as root: see nxrules.sh
+	NX_DIR=$D sh "$D/nxrules.sh" ||
+		say "Note: the Wi-Fi scan will only list the connected network, Load and List may show nothing, and Apply Mode will not work."
 	rc-update add nextion-screen default >/dev/null
 	rc-service nextion-screen stop >/dev/null 2>&1 || true
 	rc-service nextion-screen start >/dev/null
 	say "Installed. The screen may restart once."
+	[ -f "$D/dashboard.pass" ] ||
+		say "For the screen's Apply Mode button, save the dashboard login: sudo sh $D/nxapply.sh password"
 }
 
 do_remove() {

@@ -48,8 +48,10 @@ def main(shell):
         return p
 
     env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1', NX_FETCH=t + '/fetch',
-               NX_GATEWAY=t + '/gateway.ini',
+               NX_GATEWAY=t + '/gateway.ini', NX_RULE=t + '/rule',
                PATH=t + '/bin:' + os.environ['PATH'])
+    write(t + '/nxrules.sh', read(HERE + '/../nxrules.sh'))
+    write(t + '/bin/visudo', '#!/bin/sh\nexit 0\n', 0o755)
     other = '[A]\nDMRIdFile=/somewhere/else\nKeep=1\n'
     write(ini, '[A]\n# DMRIdFile=DMRIds.dat\nDMRIdFile=%s\nKeep=1\n' % stock)
     shown = display()
@@ -58,6 +60,8 @@ def main(shell):
         time.sleep(2.5)
         check('no user list: setting untouched', 'DMRIdFile=%s\n' % stock in read(ini), True)
         check('no user list: display left running', shown.poll(), None)
+        check('the sudo rule is written at start', (read(t + '/rule').count('NOPASSWD'), t + '/nxapply.sh apply *' in read(t + '/rule'),
+              oct(os.stat(t + '/rule').st_mode & 0o777)), (3, True, '0o440'))
         check('no user list: said once', read(log).count('no usable user list'), 1)
         check('listener started once', len(read(t + '/started').split()), 1)
         check('no list: asked for once, not again at once', read(t + '/fetched').split(), [t + '/user.csv'])

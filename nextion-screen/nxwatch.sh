@@ -120,6 +120,8 @@ finish() {
 trap finish TERM INT
 
 say "started"
+# a Pi-Star update replaces /etc, and the sudo rule with it
+[ ! -f "$DIR/nxrules.sh" ] || NX_DIR=$DIR sh "$DIR/nxrules.sh" >>"$LOG" 2>&1
 old=$(pidof nxlistener) && kill $old && say "stopped a listener that was already running" && sleep 1
 
 while :; do

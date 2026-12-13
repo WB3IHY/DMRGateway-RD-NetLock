@@ -392,7 +392,8 @@ def main(binary):
     fake = subprocess.Popen([tmp + '/fakegw', '600'])
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo',
-                             '-W', tmp + '/wpa.conf', '-K', tmp + '/readwpa.sh', '-S', tmp + '/scan.sh', '-R', '300'], stdout=log, stderr=subprocess.STDOUT)
+                             '-W', tmp + '/wpa.conf', '-K', tmp + '/readwpa.sh', '-S', tmp + '/scan.sh', '-R', '300',
+                             '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -667,6 +668,27 @@ def main(binary):
             check('modes: asked from the Hang page too (no trailing space)', one(1, 'getallmodes.sh'), '1|0||0||0|')
             os.remove(tmp + '/host.ini')
             check('modes: the file gone again', one(1, 'getallmodes.sh '), '|' * 6)
+            # Apply Mode: the bytes recorded on 2026-12-06, from the screen's own folder; the helper is a stand-in
+            def applied(args, prefix=b'\xf0'):
+                if os.path.exists(tmp + '/applied'):
+                    os.remove(tmp + '/applied')
+                with open(tmp + '/apply.sh', 'w') as f:
+                    f.write('echo "$*" >>%s/applied\necho "stand-in: done"\n' % tmp)
+                pub.publish('display/nextion-out', prefix + b'sudo /usr/local/etc/Nextion_Support/setallmode.sh' + args)
+                screen.read(1.5)
+                return open(tmp + '/applied').read().split('\n')[:-1] if os.path.exists(tmp + '/applied') else []
+            check('setallmode: no button touched, nothing run', applied(b'      '), [])
+            check('setallmode: DMR on', applied(b' 1     '), ['apply 1 _ _ _ _'])
+            check('setallmode: DMR off, D-Star on', applied(b' 0 1    '), ['apply 0 1 _ _ _'])
+            check('setallmode: YSF, P25, NXDN; M17 left out', applied(b'   1 1 1 1'), ['apply _ _ 1 1 1'])
+            check('setallmode: M17 alone, nothing run', applied(b'      1'), [])
+            check('setallmode: bad values not run', (applied(b' 2     '), applied(b' 1;reboot'), applied(b' 1 1 1 1 1 1 1')), ([], [], []))
+            os.remove(tmp + '/apply.sh')
+            pub.publish('display/nextion-out', b'\xf0sudo /usr/local/etc/Nextion_Support/setallmode.sh 1')
+            screen.read(1.5)
+            said = open(tmp + '/log').read()
+            check('setallmode: the helper\'s line and the failures are in the log',
+                  [s in said for s in ('stand-in: done', 'M17 is not a mode', 'no mode button was touched', 'the helper could not be run')], [True] * 4)
 
         if wanted('menu'):
             # the Auxiliary Menu pages

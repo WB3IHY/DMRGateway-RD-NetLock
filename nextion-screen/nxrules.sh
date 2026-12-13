@@ -1,0 +1,18 @@
+#!/bin/sh
+# The sudo rule that lets the screen listener (user nobody) run three things as root and nothing else: start a Wi-Fi
+# scan, read the Wi-Fi file, and hand the Modes page's Apply to nxapply.sh. A Pi-Star update replaces /etc, so the
+# watcher runs this at every start, not only the installer.
+# GPL v2 or later.
+
+umask 022
+D=${NX_DIR:-/home/nextion-screen}
+rule=${NX_RULE:-/etc/sudoers.d/nextion-screen}
+new=$rule.new                                   # sudo skips names with a dot in them, so a half-written one is harmless
+
+[ -d "${rule%/*}" ] && command -v visudo >/dev/null || { echo "cannot add the sudo rule: no sudo here"; exit 1; }
+printf 'nobody ALL=(root) NOPASSWD: %s\n' '/usr/sbin/iwlist wlan0 scanning' \
+	'/bin/cat /etc/wpa_supplicant/wpa_supplicant.conf' "$D/nxapply.sh apply *" >"$new" || exit 1
+if cmp -s "$new" "$rule"; then rm -f "$new"; exit 0; fi
+chmod 440 "$new"
+visudo -c -f "$new" >/dev/null 2>&1 || { rm -f "$new"; echo "cannot add the sudo rule: visudo refused it"; exit 1; }
+mv "$new" "$rule" && echo "added the sudo rule"

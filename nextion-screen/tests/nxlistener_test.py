@@ -146,7 +146,11 @@ def stuck_screen(binary, tmp):
         check('no main page seen since the start: still asked to resume', written(5.5), RESUME)
         hold(); written(3)
         idle_page()
-        check('normal idle page: nothing written to the screen', written(2.5), b'')
+        check('normal idle page: nothing written to the screen', written(4), b'')
+        # the slowest resume recorded on 2026-12-12: 1.7 s after the hold, getlhtime 1 s after it
+        mode('DMR'); time.sleep(0.3); mode('idle'); time.sleep(1.1); hold(); time.sleep(0.9); asks('getlhtime.sh')
+        time.sleep(0.8); hold()
+        check('a slow resume, 1.7 s after the hold: nothing', written(4), b'')
         time.sleep(1.5); hold(); asks('gettemp.sh')
         check('a stray resume later on: nothing', written(2.5), b'')
         idle_page(resumes=False, script='getcrossmodes.sh')
@@ -156,7 +160,7 @@ def stuck_screen(binary, tmp):
         hold(); asks('getlhtime.sh'); time.sleep(0.5); hold()
         check('main page loaded by hand during a call, its resume comes: nothing', written(2.5), b'')
         hold(); asks('getlhtime.sh')
-        check('the same without the resume: asked to resume', written(2.3), RESUME)
+        check('the same without the resume: asked to resume', written(3.8), RESUME)
         hold()
         check('call still on: nothing more', written(4), b'')
         mode('idle'); time.sleep(4); hold(); asks('gettemp.sh')
@@ -164,13 +168,13 @@ def stuck_screen(binary, tmp):
         hold()
 
         idle_page(call_after=0.54, resumes=False)
-        check('not before 1.5 s', written(0.8), b'')
+        check('not before 3 s', written(2.5), b'')
         check('stuck during a call: asked to resume', written(1.2), RESUME)
         hold()
         check('call still on: nothing more, MMDVM-Display draws it', written(5), b'')
 
         idle_page(call_after=0.54, resumes=False)
-        written(2.0); mode('idle'); time.sleep(0.2)
+        written(3.5); mode('idle'); time.sleep(0.2)
         # the idle that followed the call arms again; no hold comes from a screen that is stuck
         hold()
         check('idle by the time it resumes: idle page', written(1.5), PAGE)
@@ -179,18 +183,27 @@ def stuck_screen(binary, tmp):
         check('and nothing after that', written(2.5), b'')
 
         idle_page(call_after=0.54, resumes=False)
-        written(2.0); mode('idle'); hold(); written(1.5)
+        written(3.5); mode('idle'); hold(); written(1.5)
         time.sleep(0.3); mode('DMR')
         check('a call before the refill: no refill', written(3.5), b'')
 
         idle_page(call_after=0.54, resumes=False)
-        written(2.0); mode('idle'); hold(); written(1.5)
+        written(3.5); mode('idle'); hold(); written(1.5)
         time.sleep(0.4); mode('DMR'); time.sleep(0.7); hold(); asks('getlhtime.sh')
-        check("caught again while the recovery's page loads", written(2.2), RESUME)
+        check("caught again while the recovery's page loads", written(3.7), RESUME)
         hold(); written(1)
 
+        # The loop of 2026-12-12: the page the recovery loads is judged stuck as well. Freed again, but not loaded again
         idle_page(call_after=0.54, resumes=False)
-        check('no answer: asked once', written(5), RESUME)
+        written(3.5); mode('idle'); hold()
+        check('first time: the idle page', written(1.5), PAGE)
+        hold(); time.sleep(0.9); asks('getlhtime.sh')
+        check('its page judged stuck too: asked to resume', written(3), RESUME)
+        hold()
+        check('but the page is not loaded a second time', written(6), b'')
+
+        idle_page(call_after=0.54, resumes=False)
+        check('no answer: asked once', written(6), RESUME)
         idle_page()
         check('and a later normal page is read as normal', written(2.5), b'')
 

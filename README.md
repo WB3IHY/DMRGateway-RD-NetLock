@@ -127,7 +127,7 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
 * After a Pi-Star update it comes back within 15 minutes. To do that the installer keeps a copy of
   `/etc/periodic` under `/data/etc`; while it is there, scheduled tasks added by a later update would not run.
 * A call arriving just as the idle page loads can leave the screen stuck on the caller page. The listener notices
-  after about 1.5 s and has the screen resume, writing to the screen's serial port. This needs the screen on a
+  after about 3 s and has the screen resume, writing to the screen's serial port. This needs the screen on a
   serial port of its own (not through the modem) and the display program's `[Log] MQTTLevel` at 1 or 2; the log,
   `/var/log/nextion-screen.log`, says if either is missing.
 * Moving from one of the screen's own pages to another while a call or its hang time is on can leave the screen on
@@ -249,6 +249,8 @@ trunking.
 * Screen support: the Modes page's **Apply Mode** button works (see above).
 * Screen support: fixed the Wi-Fi page's Load, List and Scan stopping after a Pi-Star update, which removed the sudo
   rule they need. The rule is now put back whenever the screen service starts.
+* Screen support: fixed the main page reloading over and over. The stuck-screen recovery now waits 3 s, and does
+  not load the page a second time unless a call has come in between.
 
 ### 2026-12-11
 * Screen support: `/var/log/nextion-screen.log` now shows the Wi-Fi, Profiles and System Parameters answers too, with

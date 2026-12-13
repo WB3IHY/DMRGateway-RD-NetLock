@@ -20,10 +20,11 @@
  * without it the screen sends restartMMDVM.sh every 10 seconds. It pauses while the host is in any mode with its own page.
  *
  * It also frees a stuck screen. While the idle page loads, the screen asks MMDVM-Display to hold its updates and
- * resumes them about 0.5 s later. If a new call changes the page in between, the screen never resumes and MMDVM-Display
+ * resumes them within 2 s. If a new call changes the page in between, the screen never resumes and MMDVM-Display
  * drops everything from then on. When that is seen (MMDVM-Display logs the hold on display/log), this program writes to the
  * screen's serial port an instruction that makes the screen send the resume itself. Nothing sent over MQTT can do it:
- * MMDVM-Display drops that too while held.
+ * MMDVM-Display drops that too while held. After a resume with the host idle it loads the main page again, but not a
+ * second time within 30 s unless a call has come in between: a reload judged stuck would otherwise reload for ever.
  *
  * The screen's "Release TG" buttons: it asks TGIF's web service to move the hotspot to talkgroup 4000, the request the
  * Pi-Star 4 script sent. Only the timeslot is taken from the screen, and only if it is 0 or 1.
@@ -34,7 +35,8 @@
  *
  * The Modes page: getallmodes (Enable of 7 modes) and getallmodehang (ModeHang of 12 sections) are answered from MMDVM-Host.ini
  * (-H), read at each request. Apply Mode (setallmode) sends six values (DMR, D-Star, YSF, P25, NXDN, M17: 1, 0, or
- * blank for a button not touched). The first five are handed to nxapply.sh (-X), which changes them through the
+ * blank for a button with no value; once the page has been filled in, all of them are
+ * sent). The first five are handed to nxapply.sh (-X), which changes them through the
  * dashboard and logs the outcome; this Pi-Star has no M17 mode.
  *
  * The Auxiliary Menu pages (2026-12-06): getgate (DMRGateway page), getsystem and getversions (System Parameters),
@@ -147,10 +149,11 @@ static int                g_holdMs = 1000;
 typedef std::chrono::steady_clock Clock;
 static const std::chrono::milliseconds HOLD_WITHIN(3000);     // the idle page holds about 1.1 s after it appears
 static const std::chrono::milliseconds ASK_WITHIN(1000);      // and asks for getlhtime straight after
-static const std::chrono::milliseconds STUCK_AFTER(1500);     // it resumes 0.5 s after the hold
+static const std::chrono::milliseconds STUCK_AFTER(3000);     // recorded resumes: 0.5 to 1.7 s after the hold
 static const std::chrono::milliseconds ANSWER_WITHIN(2000);
 static const std::chrono::milliseconds PAGE_AFTER(1000);
 static const std::chrono::milliseconds REFILL_AFTER(3000);    // the page's own hold and resume are over by then
+static const std::chrono::seconds      RELOAD_ONCE(30);       // no second page load by us within this, without a call
 static const std::chrono::milliseconds IDLE_GRACE(4000);      // the main page asks for its fields within about a second of the host going idle
 
 enum class Step { NONE, ANSWER, PAGE, REFILL };               // the next thing a recovery waits for
@@ -163,6 +166,8 @@ static Clock::time_point g_lastHold;                          // the latest hold
 static bool              g_holding = false, g_asked = false;
 static Step              g_step = Step::NONE;
 static Clock::time_point g_stepDue;
+static Clock::time_point g_reloaded;                          // when a recovery last loaded the main page,
+static unsigned int      g_reloadMode = ~0U;                  // and the mode count then: ~0 before the first
 // The page the screen loaded last, as its own requests show: a call page asks getcolorset <set> <PAGE>, the main page does the
 // same with MMDVM and asks for the last-heard time and the network, anything else comes from a page of the screen's own.
 // "" while unknown, then "MMDVM", "OWN" or the call page's name (DMR, YSF, ...).
@@ -313,11 +318,16 @@ static void recover()
 	} else if (!quiet) {
 		say("a call came: MMDVM-Display draws its page");
 		g_step = Step::NONE;
+	} else if (g_step == Step::PAGE && g_modeCount == g_reloadMode && now - g_reloaded < RELOAD_ONCE) {
+		say("the idle page was loaded a moment ago: not loading it again");
+		g_step = Step::NONE;
 	} else if (g_step == Step::PAGE) {
 		// Resumed with the host idle, MMDVM-Display believes the idle page is already up. Straight to the port: sent through
 		// MMDVM-Display, "page" would make it forget the page's fields.
 		say("showing the idle page");
 		toPort("page MMDVM");
+		g_reloaded = now;
+		g_reloadMode = g_modeCount;
 		g_armed = now + HOLD_WITHIN;                          // this load can be caught by a call as well
 		g_step = Step::REFILL;
 		g_stepDue = now + REFILL_AFTER;

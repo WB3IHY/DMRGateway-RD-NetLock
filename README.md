@@ -169,9 +169,11 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   listener's log shows each answer as sent, with any password as `xxxx`.
 * Wi-Fi page (read side): Load, the Wi-Fi Profiles List and Scan WiFi are filled in. Each network block in
   `wpa_supplicant.conf` is a profile (up to five); the password shown is the plain one in the `#psk=` comment, never
-  the hash. Scan WiFi lists what the Pi has already scanned, since this program cannot start a scan. Save, Single, Apply,
+  the hash. Scan WiFi starts a scan and lists what it finds. Save, Single, Apply,
   Reset Lan and Priority are not supported yet. The log shows these answers too, passwords as `xxxx`, so it names the
   networks in range, your callsign and your DMR ID: look before you send it to anyone.
+* How this differs from the Pi-Star 4 scripts, and what is not done yet:
+  [`nextion-screen/DIFFERENCES.md`](nextion-screen/DIFFERENCES.md).
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
 Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one

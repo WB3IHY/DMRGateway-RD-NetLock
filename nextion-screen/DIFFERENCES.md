@@ -25,14 +25,17 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 
 | Script | Pi-Star 4 script answers | Pi-Star 5 listener answers |
 |---|---|---|
-| `gettemp.sh` | `45.3C\|113.5F`: Celsius first, with units | `113.5   45.3`: Fahrenheit first, no units |
-| `getcolorset.sh <set> <page>` | Third field is the page name | Third field is `NA` |
-| `getcolorset.sh <set>` | Set number, empty, color name | Set number, empty, `NA` |
 | `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only |
 | `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes) |
 | `getLH8.sh` | Looks up YSF callers on hamdb.org | No lookup |
 | `getLH1.sh` | First and last name | First name |
 | `getwifiprofile.sh`, `getallwifi.sh` | From `wifiprofiles.ini` | From the Pi's own Wi-Fi settings |
+
+Seen on the main page (photos of both, 12-12), not from the listener:
+
+* **My Location** can be empty on Pi-Star 5 until the first call, then it fills in and scrolls.
+* The date and time are written differently (`12/12/26 8:26:09 PM`, Pi-Star 4: `12/12/2026 08:26:00`): the display
+  program's format settings.
 
 ## Apply Mode (`setallmode.sh`)
 
@@ -53,6 +56,7 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 | `releasetg.sh` | Same web request. The ID is the one of the gateway network with address `tgif.network` |
 | `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends the heartbeat again. (The script is not in the package, so it was not compared) |
 | `getallmodecolors.sh` | For the Colors 1 page, M17's pair is sent first, because that page fills its boxes from the second pair |
+| `gettemp.sh` | The answer is written differently from the current script, but the main page looks the same on both (photos, 12-12) |
 | `getversions.sh` | The display program is MMDVM-Display, not NextionDriver |
 | `getnextion.sh` | The last field (the repository tag) is empty |
 | `getsystem.sh`, `getpiprofile.sh` | Frequencies may come from the `[Modem]` section |
@@ -61,7 +65,7 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 
 ## Same result
 
-`getallmodes.sh`, `getallmodehang.sh`, `getgate.sh`, `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh`, and the
+`getcolorset.sh`, `getallmodes.sh`, `getallmodehang.sh`, `getgate.sh`, `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh`, and the
 fields of `getsystem.sh` and `getpiprofile.sh`.
 
 ## Noticed in the scripts (for Pi-Star 4)

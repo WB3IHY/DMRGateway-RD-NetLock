@@ -170,8 +170,8 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
 * Wi-Fi page: Load, the Wi-Fi Profiles List and Scan WiFi are filled in, and the Save buttons work. As on Pi-Star 4,
   they use the five profiles in `/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini`, which only the screen changes:
   Wi-Fi set in the dashboard does not appear there. Save changes nothing else on the Pi. The file holds passwords and
-  is not deleted by remove. Scan WiFi starts a scan and lists what it finds. Single, Apply and Reset Lan are not
-  supported yet. The log shows these answers too, passwords as `xxxx`, so it names your
+  is not deleted by remove. Scan WiFi starts a scan and lists what it finds. Apply and Reset Lan do what Pi-Star 4's scripts do: Apply replaces
+  the Pi's Wi-Fi settings and can cut you off, so read `nextion-screen/DIFFERENCES.md` first. The log shows these answers too, passwords as `xxxx`, so it names your
   saved networks and those in range, your callsign and your DMR ID: look before you send it to anyone.
 * How this differs from the Pi-Star 4 scripts, and what is not done yet:
   [`nextion-screen/DIFFERENCES.md`](nextion-screen/DIFFERENCES.md).
@@ -251,6 +251,7 @@ trunking.
 ### 2026-12-13
 * Screen support: Wi-Fi Load and List show the profiles in `wifiprofiles.ini`, and the Save buttons write to it. The
   screen support no longer reads the Pi's own Wi-Fi settings, and its sudo rule for that file is removed.
+* Screen support: the Wi-Fi page's Apply (Single and Multi) and Reset Lan buttons work.
 
 ### 2026-12-12
 * Screen support: the Modes page's **Apply Mode** button works (see above).

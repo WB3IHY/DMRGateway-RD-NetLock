@@ -123,6 +123,7 @@ static std::string g_memInfo = "/proc/meminfo";
 static std::string g_profiles = "/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini";
 static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
 static std::string g_applyCmd = "sudo -n /home/nextion-screen/nxapply.sh";
+static std::string g_wifiCmd = "sudo -n /home/nextion-screen/nxwifi.sh";
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
 static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
@@ -1467,26 +1468,51 @@ static void noteNotUnderstood(const std::string& text)
 		say("not understood, ignored: \"%s\" (arguments not shown): correct it in the screen file", word.c_str());
 }
 
-// Runs the helper for Apply Mode without waiting: it takes several seconds, and restarts the radio's programs. The
-// values are only "0", "1" and "_", so they are safe in a shell command. Its one line of outcome goes to our log.
-static void startApply(const std::string& values)
+// Runs a root helper without waiting: it takes several seconds, and may restart programs or the network. What it
+// reads (never a password on a command line) is put in a pipe first. Its one line of outcome goes to our log.
+static void startHelper(const std::string& command, const std::string& input, const char* failed)
 {
-	std::string command = g_applyCmd + " apply" + values +
-			" || echo 'setallmode: FAILED: the helper could not be run: run the screen install again'";
+	int fds[2] = {-1, -1};
+	if (!input.empty()) {
+		if (::pipe(fds) != 0 || ::write(fds[1], input.data(), input.size()) != (ssize_t)input.size()) {
+			say("%s", failed);
+			return;
+		}
+		::close(fds[1]);
+	}
 	::fflush(nullptr);
 	pid_t child = ::fork();
 	if (child == 0) {
 		if (::fork() == 0) {                        // a grandchild: nothing is left to wait for
+			::dup2(fds[0] >= 0 ? fds[0] : ::open("/dev/null", O_RDONLY), 0);
 			for (int fd = 3; fd < 1024; fd++)
 				::close(fd);                        // not the run-once guard or the broker's connection
 			::execl("/bin/sh", "sh", "-c", command.c_str(), (char*)nullptr);
 		}
 		::_exit(0);
 	}
+	if (fds[0] >= 0)
+		::close(fds[0]);
 	if (child < 0)
-		say("setallmode: FAILED: cannot start the helper");
+		say("%s", failed);
 	else
 		::waitpid(child, nullptr, 0);
+}
+
+// The values are only "0", "1" and "_", so they are safe in a shell command
+static void startApply(const std::string& values)
+{
+	startHelper(g_applyCmd + " apply" + values +
+			" || echo 'setallmode: FAILED: the helper could not be run: run the screen install again'",
+		    "", "setallmode: FAILED: cannot start the helper");
+}
+
+// The Wi-Fi page's Apply (setwifi.sh, setwifi2.sh) and Reset Lan: see nxwifi.sh
+static void startWifi(const std::string& what, const std::string& input)
+{
+	startHelper(g_wifiCmd + " " + what +
+			" || echo 'Wi-Fi " + what + ": FAILED, see above; if there is nothing above, run the screen install again'",
+		    input, "Wi-Fi: FAILED: cannot start the helper");
 }
 
 // setallmode, then six values with one space before each, blank for a button not touched; trailing blanks are gone
@@ -1525,9 +1551,34 @@ static void applyModes(const std::string& args)
 // Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
 static bool onButton(const std::string& command)
 {
+	// Reset Lan is not a script: "sudo sudo wpa_cli -i wlan0 reconfigure"
+	std::string plain = command;
+	while (plain.compare(0, 5, "sudo ") == 0)
+		plain.erase(0, 5);
+	while (!plain.empty() && plain.back() == ' ')
+		plain.pop_back();
+	if (plain == "wpa_cli -i wlan0 reconfigure") {
+		say("Reset Lan");
+		startWifi("reset", "");
+		return true;
+	}
 	Command c;
 	if (!parseCommand(command, c))
 		return false;
+	if (c.script == "setwifi") {                              // one network: the name and password on the page
+		noteForm(c);
+		std::vector<std::string> words = shellWords(c.args);
+		words.resize(2U);
+		say("setwifi: one network, %s, password %s", words[0].empty() ? "(blank: the Pi's name)" : field(words[0]).c_str(),
+		    words[1].empty() ? "(blank: raspberry)" : "xxxx");
+		startWifi("single", words[0] + "\n" + words[1] + "\n");
+		return true;
+	}
+	if (c.script == "setwifi2") {
+		noteForm(c);
+		startWifi("multi", "");
+		return true;
+	}
 	if (c.script == "releasetg") {
 		noteForm(c);
 		releaseTalkgroup(c.args);
@@ -1989,6 +2040,7 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-S")) { g_scanCmd = argv[i + 1]; g_scanFallback.clear(); g_scanRetryMs = 0; }
 		else if (!::strcmp(argv[i], "-F")) g_profiles = argv[i + 1];
 		else if (!::strcmp(argv[i], "-X")) g_applyCmd = argv[i + 1];
+		else if (!::strcmp(argv[i], "-Y")) g_wifiCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}

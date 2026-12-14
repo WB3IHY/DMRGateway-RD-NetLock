@@ -61,7 +61,7 @@ def main(shell):
         check('no user list: setting untouched', 'DMRIdFile=%s\n' % stock in read(ini), True)
         check('no user list: display left running', shown.poll(), None)
         check('the sudo rule is written at start', (read(t + '/rule').count('NOPASSWD'), t + '/nxapply.sh apply *' in read(t + '/rule'),
-              oct(os.stat(t + '/rule').st_mode & 0o777)), (2, True, '0o440'))
+              oct(os.stat(t + '/rule').st_mode & 0o777)), (5, True, '0o440'))
         check('the profiles file is made, for owner and listener',
               (read(t + '/wifiprofiles.ini'), oct(os.stat(t + '/wifiprofiles.ini').st_mode & 0o777)), ('', '0o660'))
         check('no user list: said once', read(log).count('no usable user list'), 1)

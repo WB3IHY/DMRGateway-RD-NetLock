@@ -406,7 +406,7 @@ def main(binary):
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
                              '-F', tmp + '/profiles.ini',
-                             '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
+                             '-Y', tmp + '/wifi.sh', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
@@ -567,8 +567,7 @@ def main(binary):
                 check('not accepted: ' + label, raw(text), [])
             # what is not supported is named in the log, without its arguments
             screen.read(0.3)
-            for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi2.sh HomeNet s3cretpw 90',
-                         b'\xf0sudo /usr/local/etc/Nextion_Support/setwifi.sh  ',     # as recorded 2026-12-01
+            for sent in (b'\xf0sudo /usr/local/etc/Nextion_Support/resetpw.sh HomeNet s3cretpw 90',
                          b'\xf1 /home/pi-star/TGIFSpot/setsystem.sh s3cretpw',
                          request(2, 'savewifistr.sh s3cretpw;x'),
                          b'\xf0sudo mount -o remount,rw /'):
@@ -577,7 +576,7 @@ def main(binary):
                   [p for t_, p in screen.read(1.5) if p.startswith(b'result')], [])
             log.flush()
             said = open(tmp + '/log', errors='replace').read()
-            for line in ('ignored: setwifi2 (no answer expected)', 'ignored: setwifi (no answer expected)',
+            for line in ('ignored: resetpw (no answer expected)',
                          'ignored: setsystem (no answer expected)', 'ignored: savewifistr (arguments not understood)'):
                 check('log: ' + line, line in said, True)
             check('log: no arguments of those', ('s3cretpw' in said, 'HomeNet' in said), (False, False))
@@ -831,6 +830,26 @@ def main(binary):
             press('savewifistr.sh x y')
             check('fewer than three values changes nothing', got('/profiles.ini'), before)
             said = open(tmp + '/log').read()
+            # Apply and Reset Lan go to the root helper: the name and password down a pipe
+            with open(tmp + '/wifi.sh', 'w') as f:
+                f.write('#!/bin/sh\n{ echo "$*"; cat; echo END; } >> %s/wifi.got\n' % tmp)
+            os.chmod(tmp + '/wifi.sh', 0o755)
+
+            def helper(payload):
+                put('/wifi.got', '')
+                pub.publish('display/nextion-out', payload)
+                time.sleep(0.8)
+                return got('/wifi.got')
+
+            sh = b'sudo /home/pi-star/TGIFSpot/'
+            check('Apply, single: as recorded', helper(b'\xf0' + sh + b'setwifi.sh aa bb'), 'single\naa\nbb\nEND\n')
+            check('Apply, single, blank fields', helper(b'\xf0' + sh + b'setwifi.sh  '), 'single\n\n\nEND\n')
+            check('Apply, single, no password typed', helper(b'\xf0' + sh + b'setwifi.sh homenet ""'), 'single\nhomenet\n\nEND\n')
+            check('Apply, multi', helper(b'\xf0' + sh + b'setwifi2.sh'), 'multi\nEND\n')
+            check('Reset Lan: as recorded', helper(b'\xf1sudo sudo wpa_cli -i wlan0 reconfigure'), 'reset\nEND\n')
+            check('another wpa_cli command is not run', helper(b'\xf1sudo sudo wpa_cli -i wlan0 disconnect'), '')
+            helper(b'\xf0' + sh + b'setwifi.sh homenet s3cretpw7')
+            check('log: Apply shown, no password', ('s3cretpw7' in got('/log'), 'setwifi: one network, homenet, password xxxx' in got('/log')), (False, True))
             check('log: saves shown, passwords as xxxx', ('dummypw77' in said, 'changedpw' in said, 'a&b' in said, 'saved profile 3 = Stage1-Test|xxxx|0|None' in said), (False, False, False, True))
         if ONLY:
             if 'stuck' in ONLY:

@@ -68,6 +68,23 @@ for fewer than three priorities or ID strings. Where Pi-Star 5 differs:
 * A missing or wrong profile number saves nothing.
 * Every Save is written to the log, the password as `xxxx`.
 
+## Apply and Reset Lan (`setwifi.sh`, `setwifi2.sh`, `wpa_cli reconfigure`)
+
+`nxwifi.sh` writes the same `wpa_supplicant.conf`, byte for byte, as the two scripts, and reconnects when they do.
+That includes what may surprise (VE3RD's rule: only duplicate the scripts):
+
+* Single with blank fields replaces all Wi-Fi with a network named after the Pi, password `raspberry`.
+* Multi writes all five profiles, empty ones too, and does not reconnect. `wpa_supplicant` refuses the whole file if a
+  password is shorter than 8 characters, which an empty profile's is, so Wi-Fi is then lost at its next start.
+* Both write `country=US`.
+* Single writes priority 90. The dashboard shows it, though its own form only offers 0 to 10.
+
+Where Pi-Star 5 differs:
+
+* The listener is not root, so the file is written by `nxwifi.sh` through a sudo rule for its three actions. The name
+  and password go to it down a pipe, never on a command line, and the log shows the password as `xxxx`.
+* The script's second try after a failed write, and its remounting of the card, are not copied.
+
 ## Other differences, on purpose or needed by Pi-Star 5
 
 | Script | Pi-Star 5 |
@@ -105,7 +122,7 @@ fields of `getsystem.sh` and `getpiprofile.sh`.
 
 The log shows each of these as `ignored:` if the screen asks for it. Names are from the current screen file.
 
-* Wi-Fi: `setwifi`, `setwifi2`, `resetpw`
+* Wi-Fi: `resetpw`
 * Profiles: `activateprofile`, `saveprofile`, `getprofile`, `getprofilelist`, `getprofileaddresses`
 * Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`, `setmodecolor`,
   `SaveButton_mmdvm`, `updatepiconfig`

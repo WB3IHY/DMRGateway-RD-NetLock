@@ -22,6 +22,10 @@ LIST=$DIR/user.csv
 # TGIF's saved Wi-Fi profiles, where Pi-Star 4 keeps them (beside ours in the tests)
 PROFILES=${NX_PROFILES:-${NX_DIR:+$DIR/wifiprofiles.ini}}
 PROFILES=${PROFILES:-/home/pi-star/TGIFSpot/profiles/wifiprofiles.ini}
+# TGIF's page colors, if the user turned them on. Phil replaces this file freely, which drops the group write the
+# listener needs for Color Save; the loop below gives it back.
+THEMES=${NX_THEMES:-${NX_DIR:+$DIR/ColorThemes.ini}}
+THEMES=${THEMES:-/home/pi-star/TGIFSpot/ColorThemes.ini}
 STAMP=$DIR/list.checked
 FETCH=${NX_FETCH:-$DIR/nxlist.sh}
 RETRY=${NX_RETRY:-3600}
@@ -100,6 +104,19 @@ wifi_file() {
 	[ -z "$USER_" ] || chgrp "$(id -gn "$USER_")" "$PROFILES" || say "cannot give $PROFILES to $USER_"
 }
 
+# Color Save writes ColorThemes.ini as the listener's group: give that back after a replaced file. Only a file that is
+# there (colors on) and not a link; a file already right is not touched.
+colors_file() {
+	[ -f "$THEMES" ] && [ ! -L "$THEMES" ] && [ -n "$USER_" ] || return 0
+	grp=$(id -g "$USER_") || return 0
+	[ "$(stat -c '%g %a' "$THEMES")" = "$grp 664" ] && return 0
+	if chgrp "$grp" "$THEMES" && chmod 664 "$THEMES"; then
+		say "gave $THEMES back to group $grp (mode 664)"
+	else
+		note "cannot give $THEMES to group $grp"
+	fi
+}
+
 check_logging() {
 	level=$(sed -n '/^\[Log\]/,/^\[[^L]/s/^MQTTLevel=\([0-9]*\).*/\1/p' "$INI" 2>/dev/null | head -n 1)
 	case $level in
@@ -145,6 +162,7 @@ old=$(pidof nxlistener) && kill $old && say "stopped a listener that was already
 while :; do
 	fetch_list
 	fix_lookup
+	colors_file
 	check_logging
 	run_listener
 	# /var/log is held in memory: keep the log small

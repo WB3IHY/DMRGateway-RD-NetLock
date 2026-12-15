@@ -981,7 +981,7 @@ static void saveWifi(const std::string& script, const std::string& args)
 			say("savewifiprofile: nothing saved: no profile number 0 to 4");
 			return;
 		}
-		if (words.size() > 4U) {
+		if (words.size() > 5U) {
 			say("savewifiprofile: nothing saved: too many words. A network name or password with a space cannot be sent");
 			return;
 		}
@@ -1001,15 +1001,18 @@ static void saveWifi(const std::string& script, const std::string& args)
 	words.resize(5U);
 	if (one) {
 		unsigned n = (unsigned)(words[0][0] - '0');
-		// no priority sent: profile 0 gets 100, then 91, 82, 73, 64
-		std::string priority = words[3].empty() ? std::to_string((10U - n) * 10U + n) : std::to_string(::atoi(words[3].c_str()));
+		// no priority sent, or not digits only (as the script): profile 0 gets 100, then 91, 82, 73, 64
+		bool digits = !words[3].empty() && words[3].find_first_not_of("0123456789") == std::string::npos;
+		std::string priority = digits ? std::to_string(::atoi(words[3].c_str())) : std::to_string((10U - n) * 10U + n);
+		// the fifth value is id_str as sent; a screen that sends four (before the 12-15 tag) leaves it None
+		std::string idstr = words[4].empty() ? "None" : words[4];
 		setProfileValue(lines, n, "ssid", words[1]);
 		setProfileValue(lines, n, "password", words[2]);
 		setProfileValue(lines, n, "priority", priority);
-		setProfileValue(lines, n, "id_str", "None");
+		setProfileValue(lines, n, "id_str", idstr);
 		if (writeProfiles(lines))
-			say("savewifiprofile: saved profile %u = %s|%s|%s|None", n, field(words[1]).c_str(),
-			    words[2].empty() ? "" : "xxxx", priority.c_str());
+			say("savewifiprofile: saved profile %u = %s|%s|%s|%s", n, field(words[1]).c_str(),
+			    words[2].empty() ? "" : "xxxx", priority.c_str(), field(idstr).c_str());
 		return;
 	}
 	const char* key = script == "savewifipri" ? "priority" : "id_str";

@@ -811,11 +811,16 @@ def main(binary):
             check('Save without a priority: (10-n)*10+n', slot(4), 'ssid=NoPri\npassword=pw4\npriority=64\nid_str=None')
             press('savewifiprofile.sh 0 HomeNet changedpw 9')
             check('Save over a profile again', one(2, 'getwifiprofile.sh 0'), '0|HomeNet|changedpw|9|None')
+            press('savewifiprofile.sh 1 FiveNet pw5 70 GGGG')                # five values, 2026-12-15 tag
+            check('Save: the fifth value is id_str', slot(1), 'ssid=FiveNet\npassword=pw5\npriority=70\nid_str=GGGG')
+            check('Save: Load reads id_str back', one(2, 'getwifiprofile.sh 1'), '1|FiveNet|pw5|70|GGGG')
+            press('savewifiprofile.sh 3 BadPri pw3 abc')
+            check('Save: a priority that is not digits gets the default, as the script', slot(3), 'ssid=BadPri\npassword=pw3\npriority=73\nid_str=None')
             press('savewifiprofile.sh 1   ')
             check('Save of blank fields clears the profile', slot(1), 'ssid=\npassword=\npriority=91\nid_str=None')
             check('and the List line is blank', one(1, 'getallwifi.sh').split('|')[1], '')
             before = got('/profiles.ini')
-            for bad in ('', ' 5 a b 1', ' x a b 1', ' 1 My Net pw 5'):
+            for bad in ('', ' 5 a b 1', ' x a b 1', ' 1 My Net pw 5 GGGG x'):
                 press('savewifiprofile.sh' + bad)
             check('Save: no number, a wrong number or too many words changes nothing', got('/profiles.ini'), before)
             press('savewifipri.sh 50 40 30 20 10')

@@ -59,11 +59,11 @@ Pi-Star 5 adds:
 * It is owned by `pi-star`, group `nobody` (the listener), mode 660: it holds Wi-Fi passwords.
 
 The Save buttons (`savewifiprofile.sh`, `savewifipri.sh`, `savewifistr.sh`) write the file and nothing else, as
-the scripts do, including the priority used when none is sent, `id_str=None` on each profile Save, and nothing done
+the scripts do, including the priority used when none is sent (or one that is not all digits), `id_str` taken from the fifth value (`None` when a screen sends only four), and nothing done
 for fewer than three priorities or ID strings. Where Pi-Star 5 differs:
 
 * What is typed is written as it is. The scripts' `sed` mangles a password holding `&`, `/` or `\`.
-* A profile Save with more than four words (a name or password with a space, sent without quotes) saves nothing
+* A profile Save with more than five words (a name or password with a space, sent without quotes) saves nothing
   and says so in the log. Pi-Star 4 saves the wrong words.
 * A missing or wrong profile number saves nothing.
 * Every Save is written to the log, the password as `xxxx`.

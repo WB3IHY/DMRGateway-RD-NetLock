@@ -101,7 +101,7 @@ Where Pi-Star 5 differs:
 
 ## Same result
 
-`getcolorset.sh`, `getallmodes.sh`, `getallmodehang.sh`, `getgate.sh`, `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh`, and the
+`getcolorset.sh`, `getallmodes.sh`, `getallmodehang.sh`, `getgate.sh`, `setmodeset.sh`, `setmodesplit.sh`, `setcolorset.sh`, `setmodecolor.sh` (the Colors 1 mode boxes: sets `Theme=` and `Split=` of one page; a value not sent is written blank, as the script does; a mode that is not one of the seven pages, a value that is not a number, or more than three words saves nothing and says so in the log, where the script's `sed` would match any section containing the text), and the
 fields of `getsystem.sh` and `getpiprofile.sh`.
 
 ## Noticed in the scripts (for Pi-Star 4)
@@ -124,7 +124,7 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
 
 * Wi-Fi: `resetpw`
 * Profiles: `activateprofile`, `saveprofile`, `getprofile`, `getprofilelist`, `getprofileaddresses`
-* Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`, `setmodecolor`,
+* Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`, `setallmodecolor`,
   `SaveButton_mmdvm`, `updatepiconfig`
 * Cross modes: `getdmr2xxx`, `getysf2dmr`, `getysf2nxdn`, `getysf2p25`, `setdmr2nxdn`, `setdmr2ysf`, `setysf2dmr`,
   `setysf2nxdn`, `setysf2p25`

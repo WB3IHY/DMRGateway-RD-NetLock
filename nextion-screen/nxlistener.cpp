@@ -1237,7 +1237,8 @@ static void saveColors(const std::string& script, const std::vector<Setting>& se
 		say("%s: %s", script.c_str(), changed != text ? "saved" : "nothing to change");
 }
 
-// The Colors 2 page's save buttons, as recorded 2026-12-05:
+// The Colors 1 mode boxes (setmodecolor <mode> <theme> <split>, recorded 2026-12-15) and the Colors 2 page's save
+// buttons, as recorded 2026-12-05:
 //   setmodeset <theme> x7, setmodesplit <0|1> x7   (Save Modes; the pages in COLOR_PAGES order)
 //   setcolorset <set> <CB1> <CT1> <CB2> <CT2>      (SAVE)
 static void saveRequest(const std::string& script, const std::string& args)
@@ -1249,6 +1250,23 @@ static void saveRequest(const std::string& script, const std::string& args)
 		at = end;
 		if (at == std::string::npos)
 			break;
+	}
+	if (script == "setmodecolor") {
+		// A mode box on the Colors 1 page, as setmodecolor.sh: <mode> <theme> <split>. A value not sent is written blank,
+		// as the script does (two spaces after the mode make the split go missing). The section must be one of the seven.
+		bool known = false;
+		for (const char* page : COLOR_PAGES)
+			known = known || (!word.empty() && word[0] == page);
+		bool ok = known && word.size() <= 3U;
+		for (size_t i = 1; i < word.size(); i++)
+			ok = ok && !number(word[i]).empty();
+		if (!ok) {
+			say("ignored: setmodecolor (arguments not understood)");
+			return;
+		}
+		word.resize(3U);
+		saveColors(script, {Setting{word[0], "Theme", word[1]}, Setting{word[0], "Split", word[2]}});
+		return;
 	}
 	bool set = script == "setcolorset";
 	bool ok = word.size() == (set ? 5U : 7U);
@@ -1603,7 +1621,7 @@ static bool onButton(const std::string& command)
 		applyModes(c.args);
 		return true;
 	}
-	if (c.script == "setcolorset" || c.script == "setmodeset" || c.script == "setmodesplit") {
+	if (c.script == "setcolorset" || c.script == "setmodeset" || c.script == "setmodesplit" || c.script == "setmodecolor") {
 		noteForm(c);
 		saveRequest(c.script, c.args);
 		return true;

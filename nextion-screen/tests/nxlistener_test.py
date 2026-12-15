@@ -653,7 +653,16 @@ def main(binary):
             want = want.replace(b'CB1=0\r\nCT1=65535\r\nCB2=65535\r\nCT2=0', b'CB1=7\r\nCT1=8\r\nCB2=9\r\nCT2=10')
             check('save a color set: the last line has no line end', themes(), want)
             check('the saved set is what is read back', colors(' 0'), '0||Original|34580|0|0|2047')
-            for label, sent in [('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
+            saves(b'\xf1' + folder + b'setmodecolor.sh DMR 3 1')                    # a mode box, as recorded 2026-12-15
+            want = want.replace(b' Theme = 12 \r\nSplit=0', b' Theme = 3 \r\nSplit=1')
+            check('mode box: theme and split of one page', themes(), want)
+            check('mode box: read back (M17 pair first, then MMDVM, DMR...)', modes(1), '3|1|0|1|3|1|4|1|4|1|5|1|1|1')
+            saves(b'\xf1' + folder + b'setmodecolor.sh MMDVM  0')                   # no set chosen: the split goes missing
+            want = want.replace(b'[MMDVM]\r\nTheme=0\r\nSplit=1', b'[MMDVM]\r\nTheme=0\r\nSplit=')
+            check('mode box with two spaces: theme 0, split blank, as the script', themes(), want)
+            for label, sent in [('mode box: unknown mode', b'setmodecolor.sh Foo 1 1'), ('mode box: not a number', b'setmodecolor.sh DMR x 1'),
+                                ('mode box: too many words', b'setmodecolor.sh DMR 1 1 1'), ('mode box: no mode', b'setmodecolor.sh '),
+                                ('too few', b'setmodeset.sh 1 2 3'), ('too many', b'setmodesplit.sh 1 1 1 1 1 1 1 1'),
                                 ('not a split', b'setmodesplit.sh 1 2 1 1 1 1 1'), ('not a color', b'setcolorset.sh 0 70000 0 0 0'),
                                 ('not a number', b'setcolorset.sh 0 1;reboot 0 0 0'), ('no arguments', b'setcolorset.sh '),
                                 ('a set the file lacks', b'setcolorset.sh 9 1 2 3 4')]:

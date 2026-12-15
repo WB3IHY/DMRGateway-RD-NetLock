@@ -124,11 +124,11 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
 
 * Wi-Fi: `resetpw`
 * Profiles: `activateprofile`, `saveprofile`, `getprofile`, `getprofilelist`, `getprofileaddresses`
-* Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`, `setallmodecolor`,
+* Settings: `setsystem`, `setnextion`, `setallhang`, `setrxoffset`, `setGWNets`, `setmasterdmr`,
   `SaveButton_mmdvm`, `updatepiconfig`
 * Cross modes: `getdmr2xxx`, `getysf2dmr`, `getysf2nxdn`, `getysf2p25`, `setdmr2nxdn`, `setdmr2ysf`, `setysf2dmr`,
   `setysf2nxdn`, `setysf2p25`
-* Other: `checkfortft`, `gitcopy`, `update`, `updatend`, `nxupdate`, `npsdone`, `web`, `netpps`, `getpower`,
+* Other: `checkfortft`, `gitcopy`, `update`, `updatend`, `nxupdate`, `npsdone`, `netpps`, `getpower`,
   `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`,
   `getuserinfo`
 
@@ -136,3 +136,5 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
 
 The listener's code was read against the scripts in the package of 2026-12-12 (`fa9da44`). The two were not run
 side by side on the same data.
+
+The 2026-12-15 screen (tag cde495f) has no `setallmodecolor` in it, so that script is not needed. Against the 12-10 screen, no script name is new; `getuserparams`, `setuserparams` and `web` are gone. Tapping the Colors 1 page title sends `getlastcolor` (ignored) and opens the Color Set page.

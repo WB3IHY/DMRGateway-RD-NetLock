@@ -248,6 +248,13 @@ trunking.
 
 ## Changes
 
+### 2026-12-16
+* Gateway: merged upstream `g4klx/DMRGateway` to `4513514`. Voice and data a server sends as the original 53 byte
+  packets are accepted (they were dropped), and a call to XLX with no XLX connection no longer crashes the gateway.
+  Run the installer's **Update** to get it.
+* Screen support: `getuserinfo` is answered from the user list, as Pi-Star 4's script answers it. The screen design
+  tagged `Looks-Good-on-Pi-Star-Ver-4` asks for it on YSF calls but does not yet show the answer.
+
 ### 2026-12-13
 * Screen support: Wi-Fi Load and List show the profiles in `wifiprofiles.ini`, and the Save buttons write to it. The
   screen support no longer reads the Pi's own Wi-Fi settings, and its sudo rule for that file is removed.

@@ -560,7 +560,7 @@ int CDMRGateway::run()
 					m_xlxRelink.start();
 
 				m_xlxRewrite->process(data, false);
-				if (m_networkXlxEnabled) {
+				if (m_networkXlxEnabled && (m_xlxNetwork != nullptr)) {
 					m_xlxNetwork->write(data);
 					if (isVoice(data)) {
 						selectNetwork(LOCK_XLX);
@@ -574,12 +574,12 @@ int CDMRGateway::run()
 				dstId += 4000U;
 				dstId -= m_xlxBase;
 
-				if (m_networkXlxEnabled && isVoice(data)) {
+				if (m_networkXlxEnabled && (m_xlxNetwork != nullptr) && isVoice(data)) {
 					selectNetwork(LOCK_XLX);
 					publishKeyup(LOCK_XLX, data, dstId);
 				}
 
-				if (dstId != m_xlxReflector) {
+				if ((dstId != m_xlxReflector) && (m_xlxNetwork != nullptr)) {
 					if (dstId == 4000U) {
 						writeXLXLink(srcId, 4000U, m_xlxNetwork);
 						m_xlxReflector = 4000U;

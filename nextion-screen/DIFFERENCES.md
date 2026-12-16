@@ -112,6 +112,12 @@ fields of `getsystem.sh` and `getpiprofile.sh`.
   then line 13 into the same field, and repeats line 16.
 * `setallmode.sh`: see Apply Mode above.
 
+## `getuserinfo.sh`
+
+As the script of tag cde495f: the first line of `user.csv` that has the text anywhere in it, so a callsign sent without
+commas can find a longer one. Unlike the script, letters that are not plain ASCII become `?`, and quotes and `|` are
+left out of a value, so they cannot break the screen's field.
+
 ## Added on Pi-Star 5
 
 * A screen left on "hold" (stuck on a call page) is freed by the listener.
@@ -129,8 +135,7 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
 * Cross modes: `getdmr2xxx`, `getysf2dmr`, `getysf2nxdn`, `getysf2p25`, `setdmr2nxdn`, `setdmr2ysf`, `setysf2dmr`,
   `setysf2nxdn`, `setysf2p25`
 * Other: `checkfortft`, `gitcopy`, `update`, `updatend`, `nxupdate`, `npsdone`, `netpps`, `getpower`,
-  `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`,
-  `getuserinfo`
+  `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`
 
 ## How this was checked
 

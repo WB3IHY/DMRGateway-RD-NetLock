@@ -223,6 +223,10 @@ def stuck_screen(binary, tmp):
         call_page(); time.sleep(0.3); mode('idle'); time.sleep(0.8); asks('getcolorset.sh 0 MMDVM ')
         check('the main page came by itself: nothing', written(5.5), b'')
 
+        call_page(); asks('getuserinfo.sh ,N0AAA, 3567'); written(0.6); mode('idle')
+        check('a name lookup from the call page does not stop the recovery', written(5.0), RESUME)
+        written(5)
+
         call_page(); asks('getallmodes.sh '); written(0.6); mode('idle')
         check("a page of the screen's own, held on purpose: nothing", written(5.5), b'')
 
@@ -529,6 +533,22 @@ def main(binary):
             check('getLH1: an RF call has no loss', detail(' N0AAA'), 'result01.txt="WHEN|DMR|N0AAA|Sam|Leeds, New Mexico, USA|14000215|N/A|1.1"')
             check('getLH1: not heard, found in the list by the part before "/"', detail(' N0ZZZ/Joe'), 'result01.txt="na|na|na|N0ZZZ/Joe|Jos?|Can|na|na|na"')
             check('getLH1: unknown callsign', detail(' X9XXX'), 'result01.txt="na|na|na|X9XXX||N/A|na|na|na"')
+            def info(args):
+                got = answers(1, 'getuserinfo.sh' + args)
+                return got[0].split('"')[1] if got else None
+
+            leeds = 'Sam|Leeds|New Mexico|USA'
+            check('getuserinfo: as the screen asks, commas around the callsign', info(' ,N0AAA, 3567'), leeds)
+            check('getuserinfo: a bare callsign', info(' N0AAA 3567'), leeds)
+            check('getuserinfo: without fields it is city, state, country', info(' N0AAA'), 'Leeds|New Mexico|USA')
+            check('getuserinfo: single and paired fields', [info(' N0AAA %s' % f) for f in ('1', '2', '34')], ['1000001', 'N0AAA', 'Sam|'])
+            check('getuserinfo: by DMR ID', info(' 1000001 2'), 'N0AAA')
+            check('getuserinfo: what follows "/" or "-" is cut off', [info(' N0AAA/P 2'), info(' N0AAA-7 2')], ['N0AAA', 'N0AAA'])
+            check('getuserinfo: part of a callsign matches the first line that has it, as the script does', info(' N0AA 2'), 'N0AAA')
+            check('getuserinfo: with commas, part of a callsign does not', info(' ,N0AA, 2'), 'Not Found')
+            check('getuserinfo: unknown callsign', info(' X9XXX 3567'), 'Not Found')
+            check('getuserinfo: nothing to look up, or a field choice the script has not', [info(''), info(' N0AAA 99')], ['', ''])
+            check('getuserinfo: shell characters are not answered', answers(1, 'getuserinfo.sh A;reboot') + answers(1, 'getuserinfo.sh $(id)'), [])
             check('no answer: "/" outside getLH1, or shell characters in it', answers(2, 'getLH8.sh /0') + answers(1, 'getLH1.sh A;reboot') + answers(1, 'getLH1.sh $(id)'), [])
             pub.publish('host/json', '{"DMR":{"action":"late_entry","dst_id":14009050,"group":"yes","slot":2,"source":"network","src_id":3101210,"src_info":"W4END"}}')
             pub.publish('host/json', '{"DMR":{"action":"lost","ber":0.0,"duration":11.46,"loss":12.6,"slot":2}}')

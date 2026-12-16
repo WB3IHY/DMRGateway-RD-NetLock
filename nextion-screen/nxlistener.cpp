@@ -77,6 +77,7 @@
 #include <netdb.h>
 #include <pwd.h>
 #include <set>
+#include <sstream>
 #include <signal.h>
 #include <string>
 #include <sys/socket.h>
@@ -262,7 +263,7 @@ static void modeChanged(bool away)
 // Called for every request the screen makes, with the script's name and its arguments.
 static void screenPageSeen(const std::string& script, const std::string& args)
 {
-	if (script == "gettemp")                                  // its own timer, on more than one page
+	if (script == "gettemp" || script == "getuserinfo")       // asked from more than one page: says nothing about which
 		return;
 	std::lock_guard<std::mutex> lock(g_recLock);
 	if (script == "getcolorset") {
@@ -1292,6 +1293,52 @@ static std::string heardPage(unsigned int page);
 static std::string heardDetail(const std::string& call);
 
 // Which answer a command gets; false for anything not in the table
+static std::string clean(const std::string& in, size_t most);
+
+// getuserinfo.sh WHO [FIELDS]: the first line of the user list with WHO anywhere in it, as the script's sed does (the
+// screen puts commas around a callsign). Anything from "/" or "-" on is cut off. Fields: 1 id, 2 callsign, 3 first
+// name, 4 last name, 5 city, 6 state, 7 country, or 34, 567 (the default), 3567.
+static std::string userInfo(const std::string& args)
+{
+	std::istringstream words(args);
+	std::string who, fields = "567";
+	if (!(words >> who))
+		return "";
+	words >> fields;
+	who = who.substr(0, who.find('/'));
+	who = who.substr(0, who.find('-'));
+
+	FILE* f = who.empty() || g_userFile.empty() ? nullptr : ::fopen(g_userFile.c_str(), "r");
+	if (f == nullptr)
+		return "Not Found";
+	char line[512];
+	bool found = false;
+	while (!found && ::fgets(line, sizeof(line), f) != nullptr)
+		found = ::strstr(line, who.c_str()) != nullptr;
+	::fclose(f);
+	if (!found)
+		return "Not Found";
+
+	std::vector<std::string> col(1);
+	for (const char* p = line; *p != '\0' && *p != '\r' && *p != '\n'; p++) {
+		if (*p == ',')
+			col.emplace_back();
+		else
+			col.back() += *p;
+	}
+	col.resize(7);
+	if (fields != "1" && fields != "2" && fields != "3" && fields != "4" && fields != "5" && fields != "6" &&
+			fields != "7" && fields != "34" && fields != "567" && fields != "3567")
+		return "";
+	std::string out;
+	for (size_t i = 0; i < fields.size(); i++) {             // each digit is a column
+		if (i > 0)
+			out += '|';
+		out += clean(col[(size_t)(fields[i] - '1')], 64);
+	}
+	return out;
+}
+
 static bool answerFor(const std::string& script, const std::string& args, std::string& out)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -1337,6 +1384,8 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = heardPage(page);
 	} else if (script == "getLH1")
 		out = heardDetail(args);
+	else if (script == "getuserinfo")
+		out = userInfo(args);
 	else if (script == "getlhd")
 		out = g_lastCall;
 	else if (script == "getlhtime")
@@ -1684,7 +1733,8 @@ static void onRequest(const unsigned char* data, int len)
 	const std::string& args = parsed.args;
 	for (char c : args) {               // nothing but plain words may follow the script name
 		// a callsign asked about may carry a suffix: "N0CALL/P". It is only compared, never used as a path
-		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1")) {
+		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1") &&
+				!((c == '/' || c == ',') && script == "getuserinfo")) {
 			say("ignored: %s (arguments not understood)", script.c_str());
 			return;
 		}

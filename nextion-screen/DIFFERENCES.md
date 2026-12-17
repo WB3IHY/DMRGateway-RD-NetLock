@@ -26,7 +26,7 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 | Script | Pi-Star 4 script answers | Pi-Star 5 listener answers |
 |---|---|---|
 | `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only |
-| `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes) |
+| `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes, D-Star included since 2026-12-17) |
 | `getLH8.sh` | Looks up YSF callers on hamdb.org | No lookup |
 | `getLH1.sh` | First and last name | First name |
 
@@ -136,6 +136,12 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
   `setysf2nxdn`, `setysf2p25`
 * Other: `checkfortft`, `gitcopy`, `update`, `updatend`, `nxupdate`, `npsdone`, `netpps`, `getpower`,
   `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`
+
+`getdstarref` is not answered. The screen asks for it on every D-Star call (tag 248b4b0). Its Pi-Star 4 script reads the
+newest `/var/log/pi-star/MMDVM*` file, which Pi-Star 5 does not have, and from the code it prints nothing either way.
+On Pi-Star 5 the reflector box fills from the display program's own data (seen 2026-12-17: `via REF038 C`), as long
+as the host reports a reflector. Not checked on a Pi-4: what the D-Star line of `getlhtime.sh` prints there. The script
+reads the duration from field 18 of the last log line, and a D-Star line may be laid out differently.
 
 ## How this was checked
 

@@ -248,6 +248,10 @@ trunking.
 
 ## Changes
 
+### 2026-12-17
+* Screen support: `getlhtime` now includes D-Star calls, so the idle page's last-heard time and duration are updated
+  after a D-Star call (they stayed at `--:--/0.0`). Run the installer's **Update** to get it.
+
 ### 2026-12-16
 * Gateway: merged upstream `g4klx/DMRGateway` to `4513514`. Voice and data a server sends as the original 53 byte
   packets are accepted (they were dropped), and a call to XLX with no XLX connection no longer crashes the gateway.

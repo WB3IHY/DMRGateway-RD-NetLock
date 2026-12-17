@@ -473,6 +473,11 @@ def main(binary):
             check('a request arriving during the delay is answered first', order, [b'result09', b'result05'])
             a = answers(5, 'getlhtime.sh', wait=2.0)
             check('getlhtime after a DMR call', bool(a) and re.fullmatch(r'result05\.txt="\d\d:\d\d/1\.1\|DMR"', a[0]) is not None, True)
+            for name in ('D-Star', 'P25', 'NXDN', 'YSF'):
+                pub.publish('host/json', '{"%s":{"action":"end","duration":3.1,"loss":6.4}}' % name)
+                time.sleep(0.5)
+                a = answers(5, 'getlhtime.sh', wait=2.0)
+                check('getlhtime after a %s call' % name, bool(a) and re.fullmatch(r'result05\.txt="\d\d:\d\d/3\.1\|%s"' % name, a[0]) is not None, True)
             pub.publish('host/json', '{"DMR":{"action":"start","dst_id":1}}')
             pub.publish('host/json', '{"RSSI":{"value":-47}}')
             pub.publish('host/json', 'not json')

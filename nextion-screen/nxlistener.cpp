@@ -1976,7 +1976,7 @@ static void onHost(const std::string& payload)
 		}
 		return;
 	}
-	for (const char* mode : {"DMR", "YSF", "P25", "NXDN"}) {
+	for (const char* mode : {"DMR", "YSF", "P25", "NXDN", "D-Star"}) {
 		if (!j.contains(mode) || !j[mode].is_object())
 			continue;
 		const json& c = j[mode];

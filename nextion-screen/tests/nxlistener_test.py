@@ -109,7 +109,7 @@ def stuck_screen(binary, tmp):
     port = tmp + '/port'
     open(port, 'wb').close()
     out = open(tmp + '/rec.log', 'w')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-s', port, '-S', '/bin/false'], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-s', port, '-S', '/bin/false'], stdout=out, stderr=subprocess.STDOUT)
     host = Client('rechost')
     time.sleep(1.5)
 
@@ -326,7 +326,7 @@ def release_tg(binary, tmp):
     screen.subscribe('display/nextion-in')
     screen.read(0.5)
     out = open(tmp + '/tg.log', 'w')
-    proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1', '-r', '1234567', '-A', server], stdout=out, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([binary, '-p', str(PORT), '-r', '1234567', '-A', server], stdout=out, stderr=subprocess.STDOUT)
 
     def press(message, wait=1.0):
         del asked[:]
@@ -359,7 +359,7 @@ def release_tg(binary, tmp):
         silent.clear()
         proc.terminate()
         proc.wait(10)
-        proc = subprocess.Popen([binary, '-p', str(PORT), '-i', '1'], stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([binary, '-p', str(PORT)], stdout=out, stderr=subprocess.STDOUT)
         time.sleep(2)
         check('no TGIF network: nothing sent', press(b'\xf1' + RELEASE + b' 1 4000'), [])
         bad = subprocess.run([binary, '-r', '12/34'], capture_output=True, timeout=10)
@@ -407,13 +407,13 @@ def main(binary):
     # a pretend gateway: a copy of sleep under another name, which the listener looks for by that name (-g)
     shutil.copy('/bin/sleep', tmp + '/fakegw')
     fake = subprocess.Popen([tmp + '/fakegw', '600'])
-    proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-i', '1', '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
+    proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
                              '-F', tmp + '/profiles.ini',
                              '-Y', tmp + '/wifi.sh', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
-        check('heartbeat: status.val=24 and click S0,1, at least 3 times', (got.count(b'MMDVM.status.val=24') >= 3, got.count(b'click S0,1') >= 3), (True, True))
+        check('nothing is sent to the screen unprompted', [p for p in got if p in (b'MMDVM.status.val=24', b'click S0,1')], [])
 
         def ask(number, command, prefix=b'\xf1', wait=1.2):
             pub.publish('display/nextion-out', request(number, command, prefix))
@@ -428,9 +428,6 @@ def main(binary):
         def one(slot, script):
             got = answers(slot, script)
             return got[0].split('"')[1] if got else None
-
-        def beats(seconds):
-            return sum(1 for t, p in screen.read(seconds) if p == b'MMDVM.status.val=24')
 
         def mode(name):
             pub.publish('host/json', '{"MMDVM":{"mode":"%s"}}' % name)
@@ -898,25 +895,15 @@ def main(binary):
             print('only %s: the other sections were not run' % ', '.join(sorted(ONLY)))
             raise Quick
         if QUICK:
-            print('quick run: the heartbeat, restart, broker-wait, stuck-screen and Release TG tests were skipped')
+            print('quick run: the restart, broker-wait, stuck-screen and Release TG tests were skipped')
             raise Quick
         mode('DMR')
-        check('no heartbeat while the host is in DMR mode', beats(3.0), 0)
-        check('requests are still answered then', len(answers(9, 'getDMRnetwork.sh')), 1)
+        check('requests are answered while the host is in DMR mode', len(answers(9, 'getDMRnetwork.sh')), 1)
         mode('idle')
-        check('the heartbeat resumes at idle', beats(3.0) >= 2, True)
-        for name in ('D-Star', 'YSF', 'P25', 'NXDN', 'FM', 'POCSAG'):
-            mode(name)
-            check('no heartbeat in %s mode' % name, beats(2.0), 0)
-            mode('idle')
-            check('heartbeat back after %s' % name, beats(2.5) >= 1, True)
-        for name in ('lockout', 'error'):
-            mode('DMR')
-            mode(name)
-            check('%s shows the main page: heartbeat sent' % name, beats(2.5) >= 1, True)
+        check('no timed heartbeat at idle', [p for t, p in screen.read(3.5) if t == 'display/nextion-in'], [])
         mode('YSF')
         pub.publish('display/nextion-out', b'\xf1 /home/pi-star/Scripts/restartMMDVM.sh')    # as the screen sends it
-        check('restartMMDVM from the screen brings the heartbeat back', beats(3.0) >= 2, True)
+        check('restartMMDVM from the screen sends nothing back', [p for t, p in screen.read(1.5) if t == 'display/nextion-in'], [])
         second = subprocess.run([binary, '-p', str(PORT)], capture_output=True, timeout=10)
         check('a second copy refuses to start', (second.returncode, b'already running' in second.stderr), (3, True))
         check('the first copy keeps running', proc.poll(), None)

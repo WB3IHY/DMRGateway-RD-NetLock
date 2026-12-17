@@ -16,8 +16,8 @@
  * The serial port is open only while something is being written to it. Pi-Star's hardware scan, which also runs on the
  * first start after an update, skips a port another program holds, and then switches the display program off.
  *
- * It also sends the heartbeat the screen waits for (MMDVM.status.val=24 and click S0,1);
- * without it the screen sends restartMMDVM.sh every 10 seconds. It pauses while the host is in any mode with its own page.
+ * It sends the screen nothing unprompted on a timer: a click on S0 lands on whatever page is showing. An older screen
+ * file may then send restartMMDVM.sh from its main page, which restarts nothing here.
  *
  * It also frees a stuck screen. While the idle page loads, the screen asks MMDVM-Display to hold its updates and
  * resumes them within 2 s. If a new call changes the page in between, the screen never resumes and MMDVM-Display
@@ -48,7 +48,7 @@
  * default DMRGateway) is running: a gateway that has stopped or crashed leaves its retained message behind, so without
  * this the line would keep showing a network. No gateway process gives NA|NA|NA, as a stock gateway does.
  *
- * Usage: nxlistener [-i heartbeat seconds] [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-H MMDVM-Host.ini] [-c user list with locations] [-w getlhtime delay ms]
+ * Usage: nxlistener [-a broker address] [-p broker port] [-t thermal file] [-d DMR ID file] [-H MMDVM-Host.ini] [-c user list with locations] [-w getlhtime delay ms]
  *                   [-s screen serial port] [-u user to run as; it keeps the port's group]
  *                   [-r the hotspot's ID on TGIF] [-A TGIF web service, host:port] [-T color themes file]
  *                   [-g the gateway's process name]
@@ -132,8 +132,7 @@ static mosquitto*  g_mosq = nullptr;
 static std::string g_tgifId;                       // the hotspot's ID on TGIF, empty: no TGIF network
 static std::string g_tgifServer = "tgif.network:5040";
 static std::atomic<bool> g_run(true);
-// True while the host is in a mode with a page of its own (a call, a POCSAG message). A heartbeat then stops the screen filling
-// its last-heard talkgroup; NextionDriver sends it only on the idle page.
+// True while the host is in a mode with a page of its own (a call, a POCSAG message).
 static std::atomic<bool> g_callPage(false);
 
 // Just before getlhtime the screen holds its updates (0x2A 0xFC 0x01) and releases them about 0.5 s later;
@@ -1654,7 +1653,7 @@ static bool onButton(const std::string& command)
 		releaseTalkgroup(c.args);
 		return true;
 	}
-	// the screen only raises this from the idle page: we missed the return to idle, so beat again
+	// the screen only raises this from the idle page: we missed the return to idle
 	if (c.script == "restartMMDVM" && c.args.empty()) {
 		noteForm(c);
 		g_callPage = false;
@@ -1971,7 +1970,7 @@ static void onHost(const std::string& payload)
 		// added later) shows a page of its own
 		bool away = now != "idle" && now != "lockout" && now != "error";
 		if (away != g_callPage.exchange(away)) {
-			say("heartbeat %s (mode %s)", away ? "paused" : "resumed", now.c_str());
+			say("%s page (mode %s)", away ? "mode" : "main", now.c_str());
 			modeChanged(away);
 		}
 		return;
@@ -2084,11 +2083,10 @@ static bool onlyOne(const std::string& address, int port)
 int main(int argc, char** argv)
 {
 	std::string address = "127.0.0.1";
-	int port = 1883, seconds = 3;
+	int port = 1883;
 	std::string screen, user;
 	for (int i = 1; i + 1 < argc; i += 2) {
-		if (!::strcmp(argv[i], "-i"))      seconds = ::atoi(argv[i + 1]);
-		else if (!::strcmp(argv[i], "-a")) address = argv[i + 1];
+		if (!::strcmp(argv[i], "-a"))      address = argv[i + 1];
 		else if (!::strcmp(argv[i], "-p")) port = ::atoi(argv[i + 1]);
 		else if (!::strcmp(argv[i], "-t")) g_thermal = argv[i + 1];
 		else if (!::strcmp(argv[i], "-d")) g_idFile = argv[i + 1];
@@ -2115,8 +2113,6 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
-	if (seconds < 1)
-		seconds = 1;
 	if (g_tgifId.size() > 10U || g_tgifId.find_first_not_of("0123456789") != std::string::npos) {
 		::fprintf(stderr, "the TGIF ID must be a number\n");
 		return 2;
@@ -2170,19 +2166,13 @@ int main(int argc, char** argv)
 		return 0;
 	::mosquitto_loop_start(g_mosq);
 
-	say("started, heartbeat every %d s", seconds);
+	say("started");
 	say("Screen colors from %s, if it is there", g_themes.front().c_str());
 	prepareProfiles();
 	while (g_run) {
-		if (!g_callPage) {
-			toScreen("MMDVM.status.val=24");
-			toScreen("click S0,1");
-		}
-		for (int i = 0; i < seconds * 10 && g_run; i++) {
-			::usleep(100000);
-			sendDue();
-			recover();
-		}
+		::usleep(100000);
+		sendDue();
+		recover();
 	}
 
 	::mosquitto_disconnect(g_mosq);

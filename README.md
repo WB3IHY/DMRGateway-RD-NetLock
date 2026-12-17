@@ -114,7 +114,7 @@ with or without the gateway above; the screen's top line (network name) needs th
 process is running (the gateway's last published network is kept by the broker, so a stopped gateway would otherwise
 leave it on the screen). The screen asks for the line itself, every few minutes, on returning to its main page.
 
-* A listener answers the screen's requests from MQTT and sends the heartbeat it waits for. It never runs the
+* A listener answers the screen's requests from MQTT and sends no timed heartbeat. It never runs the
   commands the screen sends.
 * Only the name of the script a request asks for is used, so screen files naming another folder, or with a doubled
   `sudo` or a stray space, still work. Each unusual form is logged once, as a list of what to correct in the screen.
@@ -249,6 +249,8 @@ trunking.
 ## Changes
 
 ### 2026-12-17
+* Screen support: the listener no longer sends the screen a heartbeat every 3 seconds. Its click could act on
+  whatever page was showing. With an older screen file the restart timer may come back; nothing is restarted.
 * Screen support: `getlhtime` now includes D-Star calls, so the idle page's last-heard time and duration are updated
   after a D-Star call (they stayed at `--:--/0.0`). Run the installer's **Update** to get it.
 

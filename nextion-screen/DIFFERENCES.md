@@ -9,6 +9,9 @@ The rules this list serves:
 `profiles.ini`, `wifiprofiles.ini` and `ColorThemes.ini` must be used, and Pi-Star 4 must keep working whatever
 we do for Pi-Star 5.
 
+NextionDriver on Pi-Star 4 sends the screen a heartbeat while it is on the main page. The listener on Pi-Star 5
+sends none: it does not know which page is showing, and the heartbeat's click can act on the page it lands on.
+
 ## Everywhere
 
 | Pi-Star 4 | Pi-Star 5 |
@@ -90,7 +93,7 @@ Where Pi-Star 5 differs:
 | Script | Pi-Star 5 |
 |---|---|
 | `releasetg.sh` | Same web request. The ID is the one of the gateway network with address `tgif.network` |
-| `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends the heartbeat again. (The script is not in the package, so it was not compared) |
+| `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends nothing back. (The script is not in the package, so it was not compared) |
 | `getallmodecolors.sh` | For the Colors 1 page, M17's pair is sent first, because that page fills its boxes from the second pair |
 | `gettemp.sh` | The answer is written differently from the current script, but the main page looks the same on both (photos, 12-12) |
 | `getversions.sh` | The display program is MMDVM-Display, not NextionDriver |

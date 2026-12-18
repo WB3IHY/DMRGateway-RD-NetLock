@@ -47,7 +47,7 @@ def main(shell):
         write(t + '/display.pid', str(p.pid))
         return p
 
-    env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1', NX_FETCH=t + '/fetch',
+    env = dict(os.environ, NX_DIR=t, NX_INI=ini, NX_STOCK=stock, NX_LOG=log, NX_USER='', NX_EVERY='1', NX_SETTLE='0', NX_FETCH=t + '/fetch',
                NX_GATEWAY=t + '/gateway.ini', NX_RULE=t + '/rule',
                PATH=t + '/bin:' + os.environ['PATH'])
     write(t + '/nxrules.sh', read(HERE + '/../nxrules.sh'))
@@ -85,6 +85,17 @@ def main(shell):
         check("someone else's value: display left running", shown.poll(), None)
         watch.terminate()
         watch.wait(3)
+        env['NX_SETTLE'] = '6'
+        write(ini, 'DMRIdFile=%s\n' % stock)
+        shown = display()
+        watch = subprocess.Popen([shell, HERE + '/../nxwatch.sh'], env=env)
+        time.sleep(2.5)
+        check('a display just started is left alone, setting and all', (shown.poll(), read(ini)), (None, 'DMRIdFile=%s\n' % stock))
+        time.sleep(6)
+        check('and dealt with once it has settled', (shown.poll(), read(ini)), (-signal.SIGTERM, ours + '\n'))
+        watch.terminate()
+        watch.wait(3)
+        env['NX_SETTLE'] = '0'
         os.remove(t + '/fetched')
         write(t + '/wifiprofiles.ini', '[Profile0]\nssid=Mine\n', 0o644)
         write(t + '/list.checked', '')

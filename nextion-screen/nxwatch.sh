@@ -29,6 +29,7 @@ THEMES=${THEMES:-/home/pi-star/TGIFSpot/ColorThemes.ini}
 STAMP=$DIR/list.checked
 FETCH=${NX_FETCH:-$DIR/nxlist.sh}
 RETRY=${NX_RETRY:-3600}
+SETTLE=${NX_SETTLE:-20}                   # how long a new display program is left alone, in seconds
 AT=$((400 + $(od -An -N2 -tu2 /dev/urandom) % 60))     # hour and minute, as in 0417
 child=
 opened=
@@ -40,10 +41,23 @@ tried=0
 say() { echo "$(date +%H:%M:%S) watch: $*" >>"$LOG"; }
 note() { [ "$noted" = "$1" ] || say "$1"; noted=$1; }      # once, until something else happens
 
+# Whether the display program has only just started. Pi-Star restarts it when settings are applied; killing it in its
+# first seconds makes Pi-Star report "failed to start" and give up on it, which leaves the screen dead.
+just_started() {
+	read -r up _ </proc/uptime
+	for p in $(pidof MMDVM-Display); do
+		stat=$(cat "/proc/$p/stat" 2>/dev/null) || continue
+		set -- ${stat##*) }
+		[ $((${up%.*} - ${20} / 100)) -lt "$SETTLE" ] && return 0
+	done
+	return 1
+}
+
 fix_lookup() {
 	if ! head -n 1 "$LIST" 2>/dev/null | grep -q RADIO_ID; then
 		note "no usable user list at $LIST: callsign and location lookup left as Pi-Star set it"
 	elif grep -qxF "DMRIdFile=$STOCK" "$INI" 2>/dev/null; then
+		just_started && return       # looked at again on the next pass
 		if sed -i "s|^DMRIdFile=$STOCK\$|DMRIdFile=$LIST|" "$INI"; then
 			say "set DMRIdFile to $LIST"
 			noted=

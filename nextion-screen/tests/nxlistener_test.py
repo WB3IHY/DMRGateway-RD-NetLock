@@ -403,6 +403,7 @@ def main(binary):
         f.write(b'RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\r\n'
                 b'1000001,N0AAA,Sam,,Leeds,New Mexico,USA\r\n'
                 b'3155780,KD8UJS,Al,,"Jones""ville",,USA\r\n'
+                b'2000001,W1ABC,Pat,Jones,Dover,Ohio,USA\r\n'
                 b'1000009,N0ZZZ,Jos\xc3\xa9,,,,Can\r\n')
     # a pretend gateway: a copy of sleep under another name, which the listener looks for by that name (-g)
     shutil.copy('/bin/sleep', tmp + '/fakegw')
@@ -535,6 +536,30 @@ def main(binary):
             check('getLH1: an RF call has no loss', detail(' N0AAA'), 'result01.txt="WHEN|DMR|N0AAA|Sam|Leeds, New Mexico, USA|14000215|N/A|1.1"')
             check('getLH1: not heard, found in the list by the part before "/"', detail(' N0ZZZ/Joe'), 'result01.txt="na|na|na|N0ZZZ/Joe|Jos?|Can|na|na|na"')
             check('getLH1: unknown callsign', detail(' X9XXX'), 'result01.txt="na|na|na|X9XXX||N/A|na|na|na"')
+            def other(mode, start, end='"duration":3.5,"loss":2.0'):
+                pub.publish('host/json', '{"%s":{"action":"start",%s}}' % (mode, start))
+                pub.publish('host/json', '{"%s":{"action":"end",%s}}' % (mode, end))
+                time.sleep(0.5)
+                got = answers(1, 'getlhd.sh')
+                return re.sub(r'\d{4}-\d\d-\d\d\|\d\d:\d\d', 'WHEN', got[0]) if got else None
+
+            where = 'W1ABC|Pat|Dover, Ohio, USA'
+            check('getlhd after a D-Star call: the reflector in the talkgroup place',
+                  other('D-Star', '"src_callsign":"W1ABC   B","src_ext":"QSO1","dst_callsign":"CQCQCQ","reflector":"REF030 C"'),
+                  'result01.txt="WHEN|D-Star|%s|REF030 C|2%%"' % where)
+            check('getlhd after a YSF call: the DG-ID in the talkgroup place',
+                  other('YSF', '"src_callsign":"W1ABC","dg-id":0,"reflector":"N5YX"'), 'result01.txt="WHEN|YSF|%s|DG-ID 0|2%%"' % where)
+            check('getlhd after an NXDN call: no talkgroup, as the script; no loss given',
+                  other('NXDN', '"src_info":"W1ABC","src_id":17461,"dst_id":65000', '"duration":6.6'), 'result01.txt="WHEN|NXDN|%s||N/A"' % where)
+            check('getlhd after a P25 call: empty, the script has no P25 branch',
+                  other('P25', '"src_info":"W1ABC","src_id":2000001,"dst_id":10100'), 'result01.txt=""')
+            check('a P25 call heads the last-8 list with its mode',
+                  answers(2, 'getLH8.sh 0')[0].split('"')[1].split('|')[0].split()[1:], ['P25', 'W1ABC', 'Pat', 'Ohio', 'USA'])
+            check('getLH1 shows first and last name, and the talkgroup', detail(' W1ABC'), 'result01.txt="WHEN|P25|W1ABC|Pat Jones|Dover, Ohio, USA|10100|2%|3.5"')
+            other('D-Star', '"src_callsign":"X9XXX","reflector":""')
+            check('one entry per caller across modes, unknown callsigns kept',
+                  [e.split()[1:3] for e in answers(2, 'getLH8.sh 0')[0].split('"')[1].split('|')[:2]], [['D-Star', 'X9XXX'], ['P25', 'W1ABC']])
+
             def info(args):
                 got = answers(1, 'getuserinfo.sh' + args)
                 return got[0].split('"')[1] if got else None

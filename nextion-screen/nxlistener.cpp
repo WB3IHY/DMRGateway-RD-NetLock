@@ -103,6 +103,7 @@ static std::string g_lastCall = "na|na|na|Heard|Data|Available|No Last";   // an
 // A caller as the last-heard pages show one
 struct Heard {
 	std::string day, clock, call, name, city, state, country, tg, loss, duration;
+	std::string mode = "DMR", last;           // last name: only getLH1 shows it
 };
 static std::vector<Heard> g_heard;           // last 16 callers, newest first, one entry per callsign
 static std::string g_userFile;               // RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY
@@ -419,6 +420,13 @@ struct Start {
 	std::string  srcInfo, source;
 };
 static Start g_start[3];
+
+// A D-Star, YSF, P25 or NXDN call as its start reports it, by mode name
+struct OtherStart {
+	std::string  call, tg;
+	unsigned int srcId = 0;
+};
+static std::map<std::string, OtherStart> g_other;
 
 // DMRIds.dat is "id<TAB>callsign<TAB>first name". Looked up by reading the file when a call ends:
 // one call at a time is cheap, and it needs no memory between calls.
@@ -1794,7 +1802,7 @@ static std::string clean(const std::string& in, size_t most)
 }
 
 struct User {
-	std::string call, name, city, state, country;
+	std::string call, name, city, state, country, last;
 };
 
 // Finds a caller in the user list by ID, or by callsign if the ID is 0. Read from the file each time, as lookupId does.
@@ -1827,6 +1835,7 @@ static bool lookupUser(unsigned int id, const std::string& call, User& u)
 		col.resize(7);
 		u.call    = clean(col[1], 12);
 		u.name    = clean(col[2], 16);
+		u.last    = clean(col[3], 20);
 		u.city    = clean(col[4], 24);
 		u.state   = clean(col[5], 20);
 		u.country = clean(col[6], 16);
@@ -1870,6 +1879,33 @@ static Heard resolveCall(const Start& st)
 	if (listed) {
 		if (h.name.empty())
 			h.name = u.name;
+		h.last = u.last;
+		h.city = u.city;
+		h.state = u.state;
+		h.country = u.country;
+	}
+	return h;
+}
+
+// The same for the other modes, which name the caller by callsign. P25 users have DMR IDs; NXDN IDs are their own.
+static Heard resolveOther(const std::string& mode, const OtherStart& st)
+{
+	Heard h;
+	h.mode = mode;
+	h.call = st.call;
+	h.tg = st.tg;
+	User u;
+	bool listed = !h.call.empty() && lookupUser(0U, h.call.substr(0, h.call.find('/')), u);
+	if (!listed && mode == "P25" && st.srcId != 0U) {
+		listed = lookupUser(st.srcId, "", u);
+		if (listed && !u.call.empty())
+			h.call = u.call;
+	}
+	if (h.call.empty())
+		h.call = std::to_string(st.srcId);
+	if (listed) {
+		h.name = u.name;
+		h.last = u.last;
 		h.city = u.city;
 		h.state = u.state;
 		h.country = u.country;
@@ -1878,7 +1914,7 @@ static Heard resolveCall(const Start& st)
 }
 
 // Fills in when and how the call ended. Local time for both the date and the time.
-static void endCall(Heard& h, const Start& st, const json& end)
+static void endCall(Heard& h, const json& end)
 {
 	char day[16], clock[16];
 	time_t t = ::time(nullptr);
@@ -1886,7 +1922,6 @@ static void endCall(Heard& h, const Start& st, const json& end)
 	::strftime(clock, sizeof(clock), "%H:%M:%S", ::localtime(&t));
 	h.day = day;
 	h.clock = clock;
-	h.tg = std::to_string(st.dstId);
 
 	char text[16] = "N/A";
 	if (end.contains("loss") && end["loss"].is_number())
@@ -1899,7 +1934,7 @@ static void endCall(Heard& h, const Start& st, const json& end)
 // date|time|mode|call|name|city, state, country|talkgroup|packet loss, the start of both the Pi-Star 4 layouts
 static std::string callText(const Heard& h)
 {
-	return h.day + "|" + h.clock.substr(0, 5) + "|DMR|" + h.call + "|" + h.name + "|" + place(h.city, h.state, h.country) +
+	return h.day + "|" + h.clock.substr(0, 5) + "|" + h.mode + "|" + h.call + "|" + h.name + "|" + place(h.city, h.state, h.country) +
 		"|" + h.tg + "|" + h.loss;
 }
 
@@ -1917,13 +1952,19 @@ static std::string heardDetail(const std::string& args)
 {
 	std::string call = clean(args, 24);
 	for (const Heard& h : g_heard)
-		if (call.empty() || h.call == call)
-			return callText(h) + "|" + h.duration;
+		if (call.empty() || h.call == call) {
+			Heard full = h;                          // getLH1.sh shows both names
+			if (!full.last.empty())
+				full.name += (full.name.empty() ? "" : " ") + full.last;
+			return callText(full) + "|" + full.duration;
+		}
 	if (call.empty())
 		return "na|na|na|na|No call heard yet|na|na|na|na";
 	User u;                                        // not heard here since the start: say who it is, if listed
 	if (!lookupUser(0U, call.substr(0, call.find('/')), u))
 		u = User();
+	if (!u.last.empty())
+		u.name += (u.name.empty() ? "" : " ") + u.last;
 	return "na|na|na|" + call + "|" + u.name + "|" + place(u.city, u.state, u.country) + "|na|na|na";
 }
 
@@ -1935,7 +1976,7 @@ static std::string heardPage(unsigned int page)
 	size_t start = (size_t)page * 4U;
 	for (size_t i = start; i < start + 4U && i < g_heard.size(); i++) {
 		const Heard& h = g_heard[i];
-		out += h.clock + " DMR " + h.call + " " + (h.name.empty() ? "NoName" : h.name) + " ";
+		out += h.clock + " " + h.mode + " " + h.call + " " + (h.name.empty() ? "NoName" : h.name) + " ";
 		for (const std::string* part : {&h.state, &h.country})
 			if (!part->empty())
 				out += *part + " ";
@@ -1983,6 +2024,23 @@ static void onHost(const std::string& payload)
 		int slot = c.value("slot", 0);
 
 		// "late_entry" is a call the hotspot joined part-way (every call heard while scanning), still a call to record
+		if ((action == "start" || action == "late_entry") && ::strcmp(mode, "DMR") != 0) {
+			std::lock_guard<std::mutex> lock(g_lock);
+			OtherStart& st = g_other[mode];
+			// D-Star adds a module letter or a suffix ("KD9Z   B"): the scripts take the first word only
+			st.call = clean(c.value("src_callsign", c.value("src_info", "")), 12);
+			st.call = st.call.substr(0, st.call.find_first_of(" /"));
+			st.srcId = c.value("src_id", 0U);
+			if (::strcmp(mode, "D-Star") == 0)
+				st.tg = clean(c.value("reflector", ""), 16);
+			else if (::strcmp(mode, "YSF") == 0)
+				st.tg = "DG-ID " + std::to_string(c.value("dg-id", 0));
+			else if (::strcmp(mode, "P25") == 0)
+				st.tg = std::to_string(c.value("dst_id", 0U));
+			else
+				st.tg = "";             // getlhd.sh leaves it empty for NXDN
+			continue;
+		}
 		if ((action == "start" || action == "late_entry") && ::strcmp(mode, "DMR") == 0 && slot >= 1 && slot <= 2) {
 			std::lock_guard<std::mutex> lock(g_lock);
 			Start& st = g_start[slot];
@@ -2006,11 +2064,20 @@ static void onHost(const std::string& payload)
 		say("call ended: %s", text);
 		if (::strcmp(mode, "DMR") == 0 && slot >= 1 && slot <= 2 && g_start[slot].seen) {
 			Heard h = resolveCall(g_start[slot]);
-			endCall(h, g_start[slot], c);
+			h.tg = std::to_string(g_start[slot].dstId);
+			endCall(h, c);
 			g_lastCall = lastCallText(h, c);
 			addHeard(h);
 			g_start[slot].seen = false;
 			say("last heard: %s", g_lastCall.c_str());
+		} else if (g_other.count(mode) > 0U) {
+			Heard h = resolveOther(mode, g_other[mode]);
+			endCall(h, c);
+			// getlhd.sh has no P25 branch and prints nothing after a P25 call
+			g_lastCall = ::strcmp(mode, "P25") == 0 ? "" : callText(h);
+			addHeard(h);
+			g_other.erase(mode);
+			say("last heard: %s", callText(h).c_str());
 		}
 	}
 }

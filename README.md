@@ -249,6 +249,10 @@ trunking.
 ## Changes
 
 ### 2026-12-18
+* Screen support: the Last Heard and Last 8 pages now include D-Star, System Fusion, P25 and NXDN calls, and the
+  single-caller page shows first and last name. The list still starts empty after a restart.
+* Screen support: the screen could go dead after a mode change, when the watcher restarted the display program while
+  Pi-Star was restarting it. A new display program is now left alone for 20 seconds. Run the installer's **Update**.
 * Screen support: the temperature is now sent as Phil's `gettemp.sh` writes it, Celsius then Fahrenheit
   (`43.3C|110.0F`). Run the installer's **Update** to get it.
 

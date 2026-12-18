@@ -29,9 +29,9 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 | Script | Pi-Star 4 script answers | Pi-Star 5 listener answers |
 |---|---|---|
 | `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only |
-| `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, all modes (`getlhtime` and `getlhd`: the last transmission) | DMR calls heard since the listener started (`getlhtime`: all modes, D-Star included since 2026-12-17) |
-| `getLH8.sh` | Looks up YSF callers on hamdb.org | No lookup |
-| `getLH1.sh` | First and last name | First name |
+| `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, so earlier calls are there after a restart | Calls heard since the listener started |
+| `getLH8.sh` | Looks up YSF callers who are not in the list on hamdb.org | No lookup |
+| `getLH1.sh` | Reads a D-Star, YSF, P25 or NXDN log line as if it were DMR | Date, time, mode, caller, names, talkgroup or reflector, loss, duration |
 
 Seen on the main page (photos of both, 12-12), not from the listener:
 

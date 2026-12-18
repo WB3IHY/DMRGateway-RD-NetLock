@@ -248,6 +248,10 @@ trunking.
 
 ## Changes
 
+### 2026-12-18
+* Screen support: the temperature is now sent as Phil's `gettemp.sh` writes it, Celsius then Fahrenheit
+  (`43.3C|110.0F`). Run the installer's **Update** to get it.
+
 ### 2026-12-17
 * Screen support: the listener no longer sends the screen a heartbeat every 3 seconds. Its click could act on
   whatever page was showing. With an older screen file the restart timer may come back; nothing is restarted.

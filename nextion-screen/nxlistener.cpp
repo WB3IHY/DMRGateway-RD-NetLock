@@ -400,15 +400,15 @@ static std::string answerTemp()
 {
 	FILE* f = ::fopen(g_thermal.c_str(), "r");
 	if (f == nullptr)
-		return "NA   NA";
+		return "";      // gettemp.sh prints an empty line when it cannot read the sensor
 	long milli = 0;
 	int n = ::fscanf(f, "%ld", &milli);
 	::fclose(f);
 	if (n != 1)
-		return "NA   NA";
+		return "";
 	double c = milli / 1000.0;
 	char buf[40];
-	::snprintf(buf, sizeof(buf), "%.1f   %.1f", c * 9.0 / 5.0 + 32.0, c);   // Fahrenheit, then Celsius
+	::snprintf(buf, sizeof(buf), "%.1fC|%.1fF", c, c * 9.0 / 5.0 + 32.0);   // as gettemp.sh writes it
 	return buf;
 }
 

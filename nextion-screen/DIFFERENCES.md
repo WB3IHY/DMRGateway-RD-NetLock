@@ -95,7 +95,6 @@ Where Pi-Star 5 differs:
 | `releasetg.sh` | Same web request. The ID is the one of the gateway network with address `tgif.network` |
 | `restartMMDVM.sh` | Nothing is restarted. The listener takes it to mean it missed the return to idle, and sends nothing back. (The script is not in the package, so it was not compared) |
 | `getallmodecolors.sh` | For the Colors 1 page, M17's pair is sent first, because that page fills its boxes from the second pair |
-| `gettemp.sh` | The answer is written differently from the current script, but the main page looks the same on both (photos, 12-12) |
 | `getversions.sh` | The display program is MMDVM-Display, not NextionDriver |
 | `getnextion.sh` | The last field (the repository tag) is empty |
 | `getsystem.sh`, `getpiprofile.sh` | Frequencies may come from the `[Modem]` section |

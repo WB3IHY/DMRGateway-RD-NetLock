@@ -441,7 +441,7 @@ def main(binary):
         check('gateway process gone: the top line says NA', answers(9, 'getDMRnetwork.sh'), ['result09.txt="NA|NA|NA"'])
         fake = subprocess.Popen([tmp + '/fakegw', '600'])
         check('gateway process back: the network shows again', answers(9, 'getDMRnetwork.sh'), ['result09.txt="DMR TGIF GW:2"'])
-        check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="113.0   45.0"'])
+        check('gettemp (45.0 C = 113.0 F)', answers(7, 'gettemp.sh'), ['result07.txt="45.0C|113.0F"'])
         check('getlhtime before any call', answers(5, 'getlhtime.sh', wait=2.0), ['result05.txt="--:--/0.0|NA"'])
         reply = [p.decode() for t, p in (pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh')) or screen.read(1.2))]
         check('an answer is result, status.val=25, click S0,1',

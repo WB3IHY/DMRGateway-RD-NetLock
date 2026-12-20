@@ -44,6 +44,9 @@
  * gateway and display settings (-H, -G, -D), the programs' own -v output (-B) and the OS files (-O, -P, -C, -M). They hold
  * the display program off too, so they are written to the screen's port. Answers are logged with any password as xxxx.
  *
+ * The Flash page: gitcopy.sh is run through nxgitcopy.sh (-Z), in the background, and its last line shown when it ends.
+ * checkfortft.sh is answered from the screen package's folder (-I), after a download that is still running.
+ *
  * The top line (getDMRnetwork) is the network the gateway last published, but only while a process of that name (-g,
  * default DMRGateway) is running: a gateway that has stopped or crashed leaves its retained message behind, so without
  * this the line would keep showing a network. No gateway process gives NA|NA|NA, as a stock gateway does.
@@ -126,6 +129,9 @@ static std::string g_profiles = "/home/pi-star/TGIFSpot/profiles/wifiprofiles.in
 static std::string g_scanCmd = "sudo -n /usr/sbin/iwlist wlan0 scanning";
 static std::string g_applyCmd = "sudo -n /home/nextion-screen/nxapply.sh";
 static std::string g_wifiCmd = "sudo -n /home/nextion-screen/nxwifi.sh";
+// The Flash page: GIT Copy runs Phil's gitcopy.sh through a root helper, and checkfortft looks in the folder it fills
+static std::string g_gitCmd = "sudo -n /home/nextion-screen/nxgitcopy.sh";
+static std::string g_spotDir = "/home/pi-star/TGIFSpot";
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
 static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
@@ -510,6 +516,7 @@ static std::string number(const std::string& value)
 // getcolorset.sh <theme> [<page>]: theme|split|NA|CB1|CT1|CB2|CT2, as the Pi-Star 4 script printed it. With a page name
 // the theme is the one that page's section names, and the first argument does not count.
 static std::string field(const std::string& in);
+static std::string tftAnswer();
 
 static std::string colorSet(const std::string& args)
 {
@@ -1397,6 +1404,8 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = g_lastCall;
 	else if (script == "getlhtime")
 		out = g_lastHeard.empty() ? "--:--/0.0|NA" : g_lastHeard;
+	else if (script == "checkfortft")
+		out = tftAnswer();
 	else
 		return false;
 	return true;
@@ -1592,6 +1601,169 @@ static void startWifi(const std::string& what, const std::string& input)
 		    input, "Wi-Fi: FAILED: cannot start the helper");
 }
 
+static void sendAnswer(const std::string& field);
+
+// The Flash page. As on Pi-Star 4, gitcopy.sh's result line shows when it ends, and the checkfortft.sh that the screen
+// sends right behind it is answered after it, not before.
+static std::mutex        g_gitLock;
+static bool              g_gitRunning = false;
+static bool              g_gitLeft = false;        // the main page asked for its fields: the Flash page is gone
+static unsigned int      g_tftWaiting = 0;         // checkfortft's reply number, held until the download ends
+
+// As checkfortft.sh: the screen file in TGIFSpot, and the tag gitcopy.sh wrote beside it. "\r" is the screen's new line.
+static std::string tftAnswer()
+{
+	struct stat st;
+	if (::stat((g_spotDir + "/NX4832K035.tft").c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		return "No TFT File Available to Flash - Try Again";
+	std::string tag = field(fileLine(g_spotDir + "/tag.txt", 1U));
+	return "NX4832K035.tft File Found!\\r Repo Tag: " + (tag.empty() ? std::string("none") : tag);
+}
+
+// The Flash page fills "Display Model" only on the refresh after the one that brought checkfortft's answer (tried on the
+// screen, 2026-12-19, tag YSF-Screen-Updated). Without the model its GIT Copy buttons refuse, so it is refreshed again.
+static void refreshAgain()
+{
+	std::thread([] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		if (g_screen.empty())
+			toScreen("click S0,1");
+		else
+			toPort("click S0,1");
+	}).detach();
+}
+
+// The result of a script as the screen shows it: straight to the port when there is one, as for the menu pages
+static void showResult(unsigned int number, const std::string& value)
+{
+	char name[24];
+	::snprintf(name, sizeof(name), "result%02u.txt", number);
+	std::string reply = std::string(name) + "=\"" + value + "\"";
+	if (g_screen.empty()) {
+		sendAnswer(reply);
+		return;
+	}
+	toPort(reply.c_str());
+	toPort("click S0,1");
+}
+
+// The last line a command prints, as a value for a field: its carriage returns become the screen's "\r". Its errors go
+// to our log.
+static std::string lastLine(const std::string& command)
+{
+	int fds[2];
+	if (::pipe(fds) != 0)
+		return "";
+	::fflush(nullptr);
+	pid_t child = ::fork();
+	if (child == 0) {
+		::dup2(::open("/dev/null", O_RDONLY), 0);
+		::dup2(fds[1], 1);
+		for (int fd = 3; fd < 1024; fd++)
+			::close(fd);                            // not the run-once guard or the broker's connection
+		::execl("/bin/sh", "sh", "-c", command.c_str(), (char*)nullptr);
+		::_exit(127);
+	}
+	::close(fds[1]);
+	std::string all;
+	char buf[512];
+	ssize_t n;
+	while (child > 0 && (n = ::read(fds[0], buf, sizeof(buf))) != 0) {
+		if (n < 0 && errno != EINTR)
+			break;
+		if (n > 0)
+			all.append(buf, (size_t)n);
+		if (all.size() > 8192U)
+			all.erase(0, all.size() - 4096U);
+	}
+	::close(fds[0]);
+	if (child > 0)
+		::waitpid(child, nullptr, 0);
+
+	while (!all.empty() && (all.back() == '\n' || all.back() == '\r' || all.back() == ' '))
+		all.pop_back();
+	size_t start = all.rfind('\n');
+	std::string out;
+	for (size_t i = start == std::string::npos ? 0 : start + 1; i < all.size() && out.size() < 150U; i++) {
+		unsigned char c = (unsigned char)all[i];
+		if (c == '\r')
+			out += "\\r";
+		else if (c >= 0x20U && c < 0x7FU && c != '"' && c != '\\')
+			out += (char)c;
+	}
+	return out;
+}
+
+static void copyThread(std::string which, unsigned int number)
+{
+	std::string value = lastLine(g_gitCmd + " " + which);
+	if (value.empty())
+		value = "ERROR: download did not run. Reinstall screen support";
+	bool left;
+	unsigned int tft;
+	{
+		std::lock_guard<std::mutex> lock(g_gitLock);
+		left = g_gitLeft;
+		tft = g_tftWaiting;
+		g_tftWaiting = 0;
+		g_gitRunning = false;
+	}
+	say("gitcopy %s: %s%s", which.c_str(), value.c_str(), left ? " (not shown: the screen left the page)" : "");
+	if (left)
+		return;
+	showResult(number, value);
+	if (tft != 0U) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));    // the page takes the first result first
+		std::string found = tftAnswer();
+		say("checkfortft -> result%02u.txt = %s", tft, found.c_str());
+		showResult(tft, found);
+		refreshAgain();
+	}
+}
+
+static void startCopy(const std::string& args, unsigned int number)
+{
+	size_t at = args.find_first_not_of(' ');
+	std::string which = at == std::string::npos ? "" : args.substr(at);
+	// Phil's note of 2026-12-19: Upgrade, its older names, and Original
+	static const char* const KNOWN[] = {"NX4832K035 Upgrade", "NX4832K035 Beta", "NX4832K035-Beta", "NX4832K035-PS45",
+			"NX4832K035-Original"};
+	if (std::find(std::begin(KNOWN), std::end(KNOWN), which) == std::end(KNOWN)) {
+		say("ignored: gitcopy (arguments not understood)");
+		showResult(number, "ERROR: not a download this knows");
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> lock(g_gitLock);
+		g_gitLeft = false;
+		if (g_gitRunning) {
+			say("gitcopy %s: a download is already running", which.c_str());
+			return;
+		}
+		g_gitRunning = true;
+		g_tftWaiting = 0;
+	}
+	say("gitcopy %s: started", which.c_str());
+	std::thread(copyThread, which, number).detach();
+}
+
+// True if the answer has to wait for a download that is running
+static bool checkWaits(unsigned int number)
+{
+	std::lock_guard<std::mutex> lock(g_gitLock);
+	if (!g_gitRunning)
+		return false;
+	g_gitLeft = false;
+	g_tftWaiting = number;
+	return true;
+}
+
+static void mainPageSeen()
+{
+	std::lock_guard<std::mutex> lock(g_gitLock);
+	g_gitLeft = g_gitRunning;
+}
+
 // setallmode, then six values with one space before each, blank for a button not touched; trailing blanks are gone
 static void applyModes(const std::string& args)
 {
@@ -1749,6 +1921,14 @@ static void onRequest(const unsigned char* data, int len)
 
 	screenPageSeen(script, args);
 	noteForm(parsed);
+	if (script == "getlhtime" || script == "getDMRnetwork" || script == "getlhd")
+		mainPageSeen();
+	if (script == "gitcopy") {
+		startCopy(args, number);
+		return;
+	}
+	if (script == "checkfortft" && checkWaits(number))
+		return;
 	std::string value;
 	if (!answerFor(script, args, value)) {
 		say("ignored: %s", script.c_str());
@@ -1767,7 +1947,7 @@ static void onRequest(const unsigned char* data, int len)
 	if (script == "getlhtime")
 		screenAskedLastHeardTime();
 	bool menuPage = script == "getgate" || script == "getsystem" || script == "getpiprofile" || script == "getnextion" ||
-			script == "getversions" || script == "getinfo" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist";
+			script == "getversions" || script == "getinfo" || script == "getallwifi" || script == "getwifiprofile" || script == "getwifilist" || script == "checkfortft";
 	say("%s%s -> %s = %s", script.c_str(), args.c_str(), field, forLog(script, value).c_str());
 	std::string reply = std::string(field) + "=\"" + value + "\"";
 	if (script == "getlhtime" && g_holdMs > 0) {
@@ -1778,9 +1958,13 @@ static void onRequest(const unsigned char* data, int len)
 	if ((script == "getLH8" || script == "getLH1" || script == "getallmodecolors" || script == "getallmodes" || script == "getallmodehang" || menuPage || oneColorSet) && !g_screen.empty()) {
 		toPort(reply.c_str());                  // the page holds MMDVM-Display off: see the top of this file
 		toPort("click S0,1");
+		if (script == "checkfortft")
+			refreshAgain();
 		return;
 	}
 	sendAnswer(reply);
+	if (script == "checkfortft")
+		refreshAgain();
 }
 
 // What may go inside a quoted field written to the screen: printable ASCII without the quote or our "|" separator.
@@ -2177,6 +2361,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-F")) g_profiles = argv[i + 1];
 		else if (!::strcmp(argv[i], "-X")) g_applyCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-Y")) g_wifiCmd = argv[i + 1];
+		else if (!::strcmp(argv[i], "-Z")) g_gitCmd = argv[i + 1];
+		else if (!::strcmp(argv[i], "-I")) g_spotDir = argv[i + 1];
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}

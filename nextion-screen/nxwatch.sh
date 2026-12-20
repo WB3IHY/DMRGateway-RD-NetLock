@@ -118,6 +118,19 @@ wifi_file() {
 	[ -z "$USER_" ] || chgrp "$(id -gn "$USER_")" "$PROFILES" || say "cannot give $PROFILES to $USER_"
 }
 
+# gitcopy.sh rebuilds TGIFSpot and gives all of it to pi-star, which takes the profiles file from the listener. Only a
+# file that is there is changed: making folders while gitcopy.sh swaps them would break its swap.
+wifi_group() {
+	[ -f "$PROFILES" ] && [ ! -L "$PROFILES" ] && [ -n "$USER_" ] || return 0
+	grp=$(id -g "$USER_") || return 0
+	[ "$(stat -c '%g %a' "$PROFILES")" = "$grp 660" ] && return 0
+	if chgrp "$grp" "$PROFILES" && chmod 660 "$PROFILES"; then
+		say "gave $PROFILES back to group $grp (mode 660)"
+	else
+		note "cannot give $PROFILES to group $grp"
+	fi
+}
+
 # Color Save writes ColorThemes.ini as the listener's group: give that back after a replaced file. Only a file that is
 # there (colors on) and not a link; a file already right is not touched.
 colors_file() {
@@ -177,6 +190,7 @@ while :; do
 	fetch_list
 	fix_lookup
 	colors_file
+	wifi_group
 	check_logging
 	run_listener
 	# /var/log is held in memory: keep the log small

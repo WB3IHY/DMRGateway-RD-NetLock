@@ -61,7 +61,7 @@ def main(shell):
         check('no user list: setting untouched', 'DMRIdFile=%s\n' % stock in read(ini), True)
         check('no user list: display left running', shown.poll(), None)
         check('the sudo rule is written at start', (read(t + '/rule').count('NOPASSWD'), t + '/nxapply.sh apply *' in read(t + '/rule'),
-              oct(os.stat(t + '/rule').st_mode & 0o777)), (5, True, '0o440'))
+              oct(os.stat(t + '/rule').st_mode & 0o777)), (10, True, '0o440'))
         check('the profiles file is made, for owner and listener',
               (read(t + '/wifiprofiles.ini'), oct(os.stat(t + '/wifiprofiles.ini').st_mode & 0o777)), ('', '0o660'))
         check('no user list: said once', read(log).count('no usable user list'), 1)
@@ -156,6 +156,19 @@ def main(shell):
         check('watcher stops promptly', watch.wait(3), 0)
         time.sleep(0.5)
         check('listener stopped with it', os.path.exists('/proc/%s' % pids[-1]), False)
+        # gitcopy.sh takes the profiles file's group and mode: given back while running, and never made anew
+        import pwd
+        env['NX_USER'] = pwd.getpwuid(os.getuid()).pw_name
+        watch = subprocess.Popen([shell, HERE + '/../nxwatch.sh'], env=env)
+        time.sleep(2.5)
+        os.chmod(t + '/wifiprofiles.ini', 0o600)
+        time.sleep(2.5)
+        check('profiles file changed while running: mode given back', oct(os.stat(t + '/wifiprofiles.ini').st_mode & 0o777), '0o660')
+        os.remove(t + '/wifiprofiles.ini')
+        time.sleep(2.5)
+        check('profiles file gone while running: not made', os.path.exists(t + '/wifiprofiles.ini'), False)
+        watch.terminate()
+        watch.wait(3)
     finally:
         if watch.poll() is None:
             watch.kill()

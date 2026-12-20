@@ -10,11 +10,25 @@ D=/home/nextion-screen                     # /home survives Pi-Star updates
 INI=/etc/mmdvmhost/MMDVM-Display.ini
 STOCK=/etc/mmdvmhost/DMRIds.dat
 PERIODIC=/data/etc/periodic                # Pi-Star mounts /data/etc/NAME over /etc/NAME at boot
+SCRIPTS=/home/pi-star/Scripts
+GITCOPY=https://raw.githubusercontent.com/TGIF-Network/Scripts/Tagged-for-WB3IHY/gitcopy.sh
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
 root() { [ "$(id -u)" = 0 ] || die "run this with sudo"; }
+
+# The GIT Copy buttons run Phil's gitcopy.sh from the release he tagged for this. One already there is left alone.
+get_gitcopy() {
+	[ -f "$SCRIPTS/gitcopy.sh" ] && return 0
+	mkdir -p "$SCRIPTS" &&
+		wget -q -O "$SCRIPTS/gitcopy.sh.new" "$GITCOPY" &&
+		head -n 1 "$SCRIPTS/gitcopy.sh.new" | grep -qx '#!/bin/sh' &&
+		chmod 755 "$SCRIPTS/gitcopy.sh.new" && mv "$SCRIPTS/gitcopy.sh.new" "$SCRIPTS/gitcopy.sh" &&
+		{ chown pi-star "$SCRIPTS" "$SCRIPTS/gitcopy.sh" 2>/dev/null || :; } && return 0
+	rm -f "$SCRIPTS/gitcopy.sh.new"
+	say "Note: the GIT Copy buttons need Phil's gitcopy.sh in $SCRIPTS, and it could not be downloaded."
+}
 
 do_install() {
 	root
@@ -42,7 +56,7 @@ do_install() {
 		install -m 644 "$list" "$D/user.csv"
 		[ ! -f "$from/list.checked" ] || cp -p "$from/list.checked" "$D/list.checked"
 	fi
-	for f in nxwatch.sh nxlist.sh nxrules.sh nxapply.sh nxwifi.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
+	for f in nxwatch.sh nxlist.sh nxrules.sh nxapply.sh nxwifi.sh nxgitcopy.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
 		[ "$HERE" = "$D" ] || install -m 755 "$HERE/$f" "$D/$f"
 	done
 	if [ ! -d "$PERIODIC" ]; then
@@ -55,6 +69,7 @@ do_install() {
 	install -m 755 "$D/nextion-screen.cron" "$PERIODIC/15min/nextion-screen"
 	install -m 755 "$D/nextion-screen.cron" /etc/periodic/15min/nextion-screen
 	install -m 755 "$D/nextion-screen.init" /etc/init.d/nextion-screen
+	get_gitcopy
 	# What the listener's user may run as root: see nxrules.sh
 	NX_DIR=$D sh "$D/nxrules.sh" ||
 		say "Note: the Wi-Fi scan will only list the connected network, Load and List may show nothing, and Apply Mode will not work."

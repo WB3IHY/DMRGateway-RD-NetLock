@@ -248,6 +248,10 @@ trunking.
 
 ## Changes
 
+### 2026-12-19
+* Screen support: the Flash page's **GIT Copy** buttons now work, running Phil's `gitcopy.sh`, and the page shows
+  whether a screen file is ready. `git` is installed when needed. Flashing itself is not part of this.
+
 ### 2026-12-18
 * Screen support: the Last Heard and Last 8 pages now include D-Star, System Fusion, P25 and NXDN calls, and the
   single-caller page shows first and last name. The list still starts empty after a restart.

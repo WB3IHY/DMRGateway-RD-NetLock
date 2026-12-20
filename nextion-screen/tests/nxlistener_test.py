@@ -15,8 +15,8 @@ QUICK = bool(os.environ.get('NXTEST_QUICK'))
 
 
 # NXTEST_ONLY=wifi (or several, with commas) runs the start-up checks and those sections only: use it while working on one
-# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu), wifi and stuck (the stuck-screen recovery).
-SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi', 'stuck')
+# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu), wifi, flash (the Flash page) and stuck (the stuck-screen recovery).
+SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi', 'flash', 'stuck')
 ONLY = set(filter(None, os.environ.get('NXTEST_ONLY', '').split(',')))
 if ONLY - set(SECTIONS):
     sys.exit('NXTEST_ONLY: no section called %s (there are: %s)' % (', '.join(sorted(ONLY - set(SECTIONS))), ', '.join(SECTIONS)))
@@ -411,7 +411,7 @@ def main(binary):
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
                              '-F', tmp + '/profiles.ini',
-                             '-Y', tmp + '/wifi.sh', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
+                             '-Y', tmp + '/wifi.sh', '-Z', 'sh ' + tmp + '/copy.sh', '-I', tmp + '/spot', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('nothing is sent to the screen unprompted', [p for p in got if p in (b'MMDVM.status.val=24', b'click S0,1')], [])
@@ -912,6 +912,70 @@ def main(binary):
             helper(b'\xf0' + sh + b'setwifi.sh homenet s3cretpw7')
             check('log: Apply shown, no password', ('s3cretpw7' in got('/log'), 'setwifi: one network, homenet, password xxxx' in got('/log')), (False, True))
             check('log: saves shown, passwords as xxxx', ('dummypw77' in said, 'changedpw' in said, 'a&b' in said, 'saved profile 3 = Stage1-Test|xxxx|0|None' in said), (False, False, False, True))
+        if wanted('flash'):
+            os.mkdir(tmp + '/spot')
+
+            def copier(body):
+                with open(tmp + '/copy.sh', 'w') as f:
+                    f.write('echo "$*" >>%s/copy.got\n%s\n' % (tmp, body))
+                open(tmp + '/copy.got', 'w').close()
+
+            def ask(number, command):
+                pub.publish('display/nextion-out', request(number, command, b'\xf1'))
+
+            def results(wait):
+                return [p.decode() for t, p in screen.read(wait) if t == 'display/nextion-in' and p.startswith(b'result')]
+
+            def ran():
+                with open(tmp + '/copy.got') as f:
+                    return f.read()
+
+            ask(2, 'checkfortft.sh')
+            got = [p for t, p in screen.read(1.5) if t == 'display/nextion-in']
+            check('checkfortft: the page is refreshed a second time', got.count(b'click S0,1'), 2)
+
+            missing = 'result02.txt="No TFT File Available to Flash - Try Again"'
+            ask(2, 'checkfortft.sh')
+            check('no screen file', results(1.2), [missing])
+            open(tmp + '/spot/NX4832K035.tft', 'w').close()
+            ask(2, 'checkfortft.sh')
+            check('screen file, no tag', results(1.2), ['result02.txt="NX4832K035.tft File Found!\\r Repo Tag: none"'])
+            with open(tmp + '/spot/tag.txt', 'w') as f:
+                f.write('v1"x\nmore\n')
+            found = 'result02.txt="NX4832K035.tft File Found!\\r Repo Tag: v1x"'
+            ask(2, 'checkfortft.sh')
+            check('screen file and tag', results(1.2), [found])
+
+            done = 'result01.txt="NX4832K035 Ready to Flash!\\r v1 3 secs"'
+            copier('sleep 2\necho chatter\nprintf "NX4832K035 Ready to Flash!\\r v1 3 secs\\n"')
+            ask(1, 'gitcopy.sh NX4832K035 Upgrade')
+            ask(2, 'checkfortft.sh')
+            ask(1, 'gitcopy.sh NX4832K035 Upgrade')
+            check('Upgrade: nothing while it runs', results(1.2), [])
+            check('then the last line, and checkfortft after it', results(2.5), [done, found])
+            check('run once, with the screen\'s arguments', ran(), 'NX4832K035 Upgrade\n')
+
+            copier('echo "ERROR: Original package is for Pi-Star 4 only"; exit 1')
+            ask(1, 'gitcopy.sh NX4832K035-Original')
+            check('Original: the refusal is shown', results(1.5), ['result01.txt="ERROR: Original package is for Pi-Star 4 only"'])
+            copier('exit 1')
+            ask(1, 'gitcopy.sh NX4832K035-Original')
+            check('nothing printed is an error on the screen', results(1.5), ['result01.txt="ERROR: download did not run. Reinstall screen support"'])
+            copier('echo ran')
+            ask(1, 'gitcopy.sh NX3224K024')
+            check('another download is refused, not run', (results(1.2), ran()), (['result01.txt="ERROR: not a download this knows"'], ''))
+
+            for name in ('NX4832K035 Beta', 'NX4832K035-Beta', 'NX4832K035-PS45'):
+                copier('echo ok')
+                ask(1, 'gitcopy.sh ' + name)
+                check('older name: ' + name, (results(1.2), ran()), (['result01.txt="ok"'], name + '\n'))
+
+            copier('sleep 1.5\necho late')
+            ask(1, 'gitcopy.sh NX4832K035 Upgrade')
+            ask(9, 'getDMRnetwork.sh')
+            check('back on the main page: the result is not sent', [r for r in results(2.5) if not r.startswith('result09')], [])
+            with open(tmp + '/log') as f:
+                check('but it is logged', 'late (not shown' in f.read(), True)
         if ONLY:
             if 'stuck' in ONLY:
                 proc.terminate()                    # the recovery tests start a listener of their own

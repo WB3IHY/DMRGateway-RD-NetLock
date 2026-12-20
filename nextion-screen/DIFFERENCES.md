@@ -88,6 +88,20 @@ Where Pi-Star 5 differs:
   and password go to it down a pipe, never on a command line, and the log shows the password as `xxxx`.
 * The script's second try after a failed write, and its remounting of the card, are not copied.
 
+## Flash page: GIT Copy (`gitcopy.sh`, `checkfortft.sh`)
+
+The listener runs Phil's `gitcopy.sh` unchanged (tag `Tagged-for-WB3IHY`, in `/home/pi-star/Scripts`), as root through
+`nxgitcopy.sh`, and shows its last line. `checkfortft.sh` is answered by the listener as the script in the package does.
+
+* After the `checkfortft.sh` answer the listener refreshes the page a second time: without it "Display Model" stays
+  blank and both GIT Copy buttons refuse.
+* The screen shows a `gitcopy.sh` result only briefly, or not at all, when an earlier `checkfortft.sh` text is there.
+* Pi-Star 5 has no `git`, and an update removes it: the helper installs it when a button is pressed.
+* The script refuses **Original** on Pi-Star 5, and the screen shows its message.
+* A download over 5 minutes is stopped with an error, and `crond`, which the script had stopped, is started again. A second press while one runs does nothing.
+* If the screen is back on the main page when the download ends, the result is only logged.
+* The script gives all of `TGIFSpot` to `pi-star`; the watcher gives the profiles file back to the listener within 10 s.
+
 ## Other differences, on purpose or needed by Pi-Star 5
 
 | Script | Pi-Star 5 |
@@ -136,7 +150,7 @@ The log shows each of these as `ignored:` if the screen asks for it. Names are f
   `SaveButton_mmdvm`, `updatepiconfig`
 * Cross modes: `getdmr2xxx`, `getysf2dmr`, `getysf2nxdn`, `getysf2p25`, `setdmr2nxdn`, `setdmr2ysf`, `setysf2dmr`,
   `setysf2nxdn`, `setysf2p25`
-* Other: `checkfortft`, `gitcopy`, `update`, `updatend`, `nxupdate`, `npsdone`, `netpps`, `getpower`,
+* Other: `update`, `updatend`, `nxupdate`, `npsdone`, `netpps`, `getpower`,
   `getber`, `getcur`, `getm17`, `getmodehang`, `getdstarref`, `getTGIFconn`, `getlastcolor`, `getstripped`
 
 `getdstarref` is not answered. The screen asks for it on every D-Star call (tag 248b4b0). Its Pi-Star 4 script reads the

@@ -24,6 +24,10 @@
 #              stop, or let through, TGIF's announcements (calls from the networks from ID 9998)
 #   screen     install or update support for the TGIF Nextion screen
 #   screen-status, screen-remove
+#   screen-load [FILE.tft]
+#              load a design into a Nextion screen on a USB or serial port (Pi-Star 5 and Pi-Star 4)
+#   screen-probe
+#              load nothing; test which speeds that screen takes (Pi-Star 5 and Pi-Star 4)
 #   colors-on, colors-off
 #              TGIF's page colors on the screen, or the screen's own
 #   clone      copy this SD card to a card in a USB reader
@@ -925,7 +929,7 @@ else
 	[ ! -f netlock-setup.sh ] || echo "To use the copy already here instead: sudo sh netlock-setup.sh \${1:-menu}" >&2
 	exit 1
 fi
-exec sh netlock-setup.sh "\${1:-menu}"
+exec sh netlock-setup.sh "\${1:-menu}" \${2:+"\$2"}
 EOF
 	chmod 755 "$u.new" && mv "$u.new" "$u" || { say "Could not write $u"; return 0; }
 	say "For the menu, and after a Pi-Star update (choose Update):  sudo sh $u"
@@ -1137,6 +1141,12 @@ To install the gateway:  sudo sh netlock-update.sh install"
 		screen-remove)
 			screen_remove
 			;;
+		screen-load)
+			screen_load "${2:-}"
+			;;
+		screen-probe)
+			screen_probe
+			;;
 		colors-on)
 			screen_colors on
 			;;
@@ -1291,18 +1301,113 @@ colors_writable() {
 
 colors_are_on() { [ -f "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini" ]; }
 
+# Loading a screen design with nextion-screen/nxflash.sh. It needs none of the rest of this script, so it is the one
+# thing that also runs on Pi-Star 4.
+PS4REL=/etc/pistar-release
+TFT_DIRS=                                  # where to look for designs; empty: the usual places
+is_pi4() { [ ! -f "$OSREL" ] && [ -f "$PS4REL" ]; }
+
+# Put the loader where it stays: its failed-load marker must be there for the next try.
+fetch_loader() {
+	home=$(dirname "$HOME_DIR")
+	dir="$home/nxflash"
+	fetch_source
+	[ -f "$WORK/src/nextion-screen/nxload" ] || die "the download has no screen loader in it"
+	closed=""
+	if is_pi4 && ! ( : >"$home/.netlock-write" ) 2>/dev/null; then     # its card is usually read-only
+		"${NL_MOUNT:-/bin/mount}" -o remount,rw "${NL_ROOT:-/}" || die "the card cannot be made writable"
+		closed=1
+	fi
+	rm -f "$home/.netlock-write" 2>/dev/null || true
+	ok=1
+	mkdir -p "$dir" && chmod 755 "$dir" || ok=""
+	for f in nxflash.sh nxload nextion.py; do
+		[ -n "$ok" ] && cp "$WORK/src/nextion-screen/$f" "$dir/$f.new" && chmod 755 "$dir/$f.new" &&
+			mv "$dir/$f.new" "$dir/$f" || ok=""
+	done
+	if [ -n "$closed" ]; then
+		sync
+		"${NL_MOUNT:-/bin/mount}" -o remount,ro "${NL_ROOT:-/}" 2>/dev/null || say "The card stayed writable; a restart puts it back."
+	fi
+	[ -n "$ok" ] || die "the loader could not be copied to $dir"
+}
+
+# The design to load, on stdout: chosen from those on the hotspot, or typed.
+pick_design() {
+	home=$(dirname "$HOME_DIR")
+	places=${TFT_DIRS:-"$home $home/nxflash $home/TGIFSpot $home/Nextion_Temp /usr/local/etc"}
+	list=$(for p in $places; do for f in "$p"/*.tft; do
+		[ -f "$f" ] && [ "$(wc -c <"$f")" -ge 100000 ] && printf '%s\n' "$f"; done; done)
+	nl='
+'
+	old=$IFS IFS=$nl i=0
+	set --
+	for f in $list; do
+		i=$((i + 1))
+		set -- "$@" "$i" "$f ($(wc -c <"$f") bytes)"
+	done
+	IFS=$old
+	a=$(ui_menu "Screen design" "Which design goes into the screen?" 1 "$@" T "Type the name of another file") || exit 1
+	if [ "$a" = T ]; then
+		ui_input "Screen design" "Full name of the .tft file" ""
+		return 0
+	fi
+	printf '%s\n' "$list" | sed -n "${a}p"
+}
+
+screen_load() {     # $1 = the design, or nothing to be asked
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f "$OSREL" ] || is_pi4 || die "this is not Pi-Star"
+	design=${1:-}
+	[ -n "$design" ] || design=$(pick_design) || stop
+	[ -n "$design" ] || stop
+	case "$design" in /*) ;; *) design="$PWD/$design" ;; esac
+	[ -f "$design" ] || die "no file $design, so nothing was changed."
+	fetch_loader
+	[ "$UI" != dialog ] || clear
+	sh "$dir/nxflash.sh" "$design" || die "the design was not loaded (see above)."
+}
+
+screen_probe() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ -f "$OSREL" ] || is_pi4 || die "this is not Pi-Star"
+	fetch_loader
+	[ "$UI" != dialog ] || clear
+	sh "$dir/nxflash.sh" --probe || die "the screen was not tested (see above)."
+}
+
+# Pi-Star 4's whole menu here
+pi4_menu() {
+	pick=1
+	while :; do
+		pick=$(ui_menu "TGIF Nextion screen" "On Pi-Star 4 this script only loads screen designs." "$pick" \
+			1 "Load a screen design (.tft) into the screen" \
+			2 "Test the screen's speeds (loads nothing)" \
+			Q "Quit") || return 0
+		case "$pick" in
+			1) run_task screen-load ;;
+			2) run_task screen-probe ;;
+			Q) return 0 ;;
+		esac
+		[ -z "$QUIT" ] || return 0
+	done
+}
+
 screen_menu() {
 	pick=1
 	while :; do
 		if [ -f "$SCREEN_DIR/nxscreen.sh" ]; then now="Screen support is installed."; else now="Screen support is not installed."; fi
 		if colors_are_on; then colors="TGIF page colors are on: turn off"; else colors="TGIF page colors are off: turn on"; fi
 		pick=$(ui_menu "TGIF Nextion screen" "$now" "$pick" \
-			1 "Install or update" 2 "Status: is it running" 3 "Remove" 4 "$colors" B "Back") || return 0
+			1 "Install or update" 2 "Status: is it running" 3 "Remove" 4 "$colors" \
+			5 "Load a screen design (.tft) into the screen" 6 "Test the screen's speeds (loads nothing)" B "Back") || return 0
 		case "$pick" in
 			1) what=screen ;;
 			2) what=screen-status ;;
 			3) what=screen-remove ;;
 			4) if colors_are_on; then what=colors-off; else what=colors-on; fi ;;
+			5) what=screen-load ;;
+			6) what=screen-probe ;;
 			*) return 0 ;;
 		esac
 		run_task "$what"
@@ -1385,6 +1490,7 @@ setup_screens() {
 menu() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
 	setup_screens
+	if is_pi4; then pi4_menu; return 0; fi
 	# an updater left by an earlier release reinstalls the gateway when run without a word: replace it
 	[ ! -f "$(dirname "$HOME_DIR")/netlock-update.sh" ] || leave_updater 2>/dev/null
 	choice=1
@@ -1455,14 +1561,14 @@ main() {
 			WORK=$(mktemp -d)
 			auto_gateway
 			;;
-		install|settings|rebuild|reinstall|update|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998)
+		install|settings|rebuild|reinstall|update|restore|screen|screen-status|screen-remove|colors-on|colors-off|clone|block-9998|allow-9998|screen-load|screen-probe)
 			WORK=$(mktemp -d)
 			setup_screens
-			task "$1"
+			task "$1" "${2:-}"
 			;;
 		*)
 			die "unknown command: $1 (use install, settings, rebuild, reinstall, update, auto, restore, screen,
-screen-status, screen-remove, colors-on, colors-off, clone, block-9998, allow-9998 or config)"
+screen-status, screen-remove, screen-load, screen-probe, colors-on, colors-off, clone, block-9998, allow-9998 or config)"
 			;;
 	esac
 }

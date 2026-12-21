@@ -59,6 +59,22 @@ TGIF's announcements come from caller ID 9998, on the talkgroup the hotspot is o
 `NetDropID=9998` in `[General]`: calls arriving from any network are discarded if the caller is that number, or if
 they are group calls to it. What you key from the radio is not affected. It survives a Reinstall.
 
+## Loading a screen design (Pi-Star 5 and Pi-Star 4)
+
+For a Nextion NX4832K035 on a USB or serial port, not on the modem's display port. Have the `.tft` file on the hotspot,
+and keep a copy of the design now in the screen, to go back to.
+
+Log in with SSH and run these one at a time. On Pi-Star 4 run `rpi-rw` first.
+
+    R=https://raw.githubusercontent.com/WB3IHY/DMRGateway-RD-NetLock
+    wget -O netlock-setup.sh $R/network-lock/install/netlock-setup.sh
+    sudo sh netlock-setup.sh screen-load
+
+It lists the designs it finds; or give the file: `sudo sh netlock-setup.sh screen-load FILE.tft`. It asks before
+loading, takes a few minutes and restarts the hotspot. **On Pi-Star 4 the radio is off during the load.** If it fails,
+switch the screen off and on and run it again. `sudo sh netlock-setup.sh screen-probe` loads nothing and tests the
+screen's speeds. On Pi-Star 4 this is the only part of the script that runs.
+
 ## Install on Pi-Star
 
 1. On the dashboard, set up your DMR networks (server, ID, password) and check that you can talk through them.
@@ -82,6 +98,7 @@ A menu opens. It uses the `dialog` program, which is added while the script runs
 | Help | | how the modes and dialing work |
 | TGIF Nextion screen | `sudo sh netlock-setup.sh screen` | install or update screen support (below); also `screen-status`, `screen-remove`, `colors-on`, `colors-off` |
 | Back up SD card | `sudo sh netlock-setup.sh clone` | copy this card to one in a USB reader (below) |
+| TGIF Nextion screen | `sudo sh netlock-setup.sh screen-load` | load a screen design (.tft); also `screen-probe` (below) |
 | | `sudo sh netlock-setup.sh rebuild` | like reinstall, but always builds |
 | | `sudo sh netlock-setup.sh auto` | what the 15 minute job runs: put the saved gateway back after an update if it still fits, no questions |
 
@@ -249,6 +266,8 @@ trunking.
 ## Changes
 
 ### 2026-12-21
+* `netlock-setup.sh` has `screen-load` and `screen-probe` (also items 5 and 6 of the screen menu), on Pi-Star 5 and
+  Pi-Star 4. They fetch the screen loader into `/home/pi-star/nxflash` and run it.
 * Screen loading: `nextion-screen/nxflash.sh` now uses `nxload` (new, `nxload.cpp`, committed built as one static ARMv6
   program), so nothing is installed for a load. Measured by hand on a Pi 4B (NX4832K035, CP2102 adapter, 12.6 MB design):
   190 s in all, against about 45 minutes with `nextion.py`. The script with `nxload` has since loaded a design on a Pi-Star 5

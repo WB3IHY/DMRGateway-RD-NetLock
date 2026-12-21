@@ -248,6 +248,14 @@ trunking.
 
 ## Changes
 
+### 2026-12-21
+* Screen loading: `nextion-screen/nxflash.sh` now uses `nxload` (new, `nxload.cpp`, committed built as one static ARMv6
+  program), so nothing is installed for a load. Measured by hand on a Pi 4B (NX4832K035, CP2102 adapter, 12.6 MB design):
+  190 s in all, against about 45 minutes with `nextion.py`. The script with `nxload` is tested with stand-ins only.
+* `nxflash.sh --nextion-py FILE.tft` uses the old loader; it is never chosen by itself. `nxflash.sh --probe` loads
+  nothing and tests which speeds the screen takes. After a load that failed once sending had begun, the next one is sent
+  at 115200. The newer upload command (`nxload --fast`) is not used: it is tested only against a pretend screen.
+
 ### 2026-12-20
 * Screen support: the **Local Weather** page of screen tag 2026-12-20-E works. Weather data by
   [Open-Meteo.com](https://open-meteo.com/) ([CC BY 4.0](https://open-meteo.com/en/licence)). The hotspot's location,

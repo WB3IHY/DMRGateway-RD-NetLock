@@ -20,7 +20,8 @@ def stub(path, body):
     os.chmod(path, 0o755)
 
 
-def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=False):
+def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=False,
+        opts=(), mark=False, loader=True):
     d = tempfile.mkdtemp()
     os.mkdir(d + '/bin')
     os.mkdir(d + '/app')
@@ -34,6 +35,13 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
     # the "upload": note the display's state, the job's mode and the arguments, then end as told
     stub(d + '/bin/py', 'grep "^State" /proc/%d/status >%s/during; test -x %s/job && echo jobon >>%s/during\n'
          'echo "$*" >%s/args; sleep 2; echo "Downloading, 100.0%%..."; %s' % (display.pid, d, d, d, d, upload))
+    # nxload: with no words it says how it is used, as the real one does
+    if loader:
+        stub(d + '/app/nxload', '[ $# = 0 ] && { echo "ERROR: use: nxload FILE.tft PORT"; exit 1; }\n'
+             'grep "^State" /proc/%d/status >%s/during; test -x %s/job && echo jobon >>%s/during\n'
+             'echo "nxload $*" >%s/args; echo "Sending 200000 bytes"; sleep 2; %s' % (display.pid, d, d, d, d, upload))
+    if mark:
+        open(d + '/app/nxflash.failed', 'w').close()
     stub(d + '/job', ':')
     stub(d + '/bin/reboot', 'test -x %s/job && echo "reboot after-restore" >>%s/calls' % (d, d))
     open(d + '/port', 'w').close()
@@ -46,34 +54,52 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
     env = dict(os.environ, PATH=d + '/bin:' + os.environ['PATH'], NXF_INI=d + '/ini', NXF_JOB=d + '/job',
                NXF_APK=d + '/bin/apk', NXF_REBOOT=d + '/bin/reboot', NXF_RC=d + '/bin/rc', NXF_PY=d + '/bin/py', NXF_LOG=d + '/log',
                NXF_LOCK=d + '/lock', NXF_EVERY='1')
-    p = subprocess.run(['sh', d + '/app/nxflash.sh', d + '/' + name], input=answer + '\n', env=env,
+    words = list(opts) + ([] if '--probe' in opts else [d + '/' + name])
+    p = subprocess.run(['sh', d + '/app/nxflash.sh'] + words, input=answer + '\n', env=env,
                        capture_output=True, text=True, timeout=60)
     time.sleep(0.3)
     read = lambda f: open(d + '/' + f).read() if os.path.exists(d + '/' + f) else ''
     r = {'rc': p.returncode, 'out': p.stdout + p.stderr, 'calls': read('calls'), 'during': read('during'),
          'args': read('args'), 'display_alive': display.poll() is None, 'job_on': os.access(d + '/job', os.X_OK),
-         'lock': os.path.exists(d + '/lock'), 'dir': d}
+         'lock': os.path.exists(d + '/lock'), 'dir': d, 'mark': os.path.exists(d + '/app/nxflash.failed')}
     for proc in (display, holder):
         if proc and proc.poll() is None:
             proc.kill()
     return r
 
 
+STEPS = lambda r: [c.split()[0] + ' ' + c.split()[-1] for c in r['calls'].splitlines()]
 r = run()
 d = r['dir']
-check('success: exit 0', r['rc'], 0)
-check('arguments to nextion.py', r['args'].split()[2:], [d + '/a.tft', d + '/port', 'NX4832K035'])
+check('success: exit 0, no marker', (r['rc'], r['mark']), (0, False))
+check('arguments to nxload', r['args'].split(), ['nxload', d + '/a.tft', d + '/port', 'NX4832K035'])
 check('during: display frozen, job off', ('T (stopped)' in r['during'], 'jobon' in r['during']), (True, False))
 check('after: display ended for a fresh start, job on, lock gone', (r['display_alive'], r['job_on'], r['lock']),
       (False, True, False))
-check('listener stopped and started, Python added and removed',
-      [c.split()[0] + ' ' + c.split()[-1] for c in r['calls'].splitlines()],
-      ['apk update', 'apk py3-pyserial', 'rc status', 'rc stop', 'rc start', 'apk .nxflash', 'reboot after-restore'])
+check('listener stopped and started, no Python', STEPS(r), ['rc status', 'rc stop', 'rc start', 'reboot after-restore'])
 r = run(upload='exit 1')
 check('failure: no restart', 'reboot' in r['calls'], False)
-check('failure: exit, said so, all put back',
-      (r['rc'], 'did NOT finish' in r['out'], r['job_on'], 'rc nextion-screen start' in r['calls'], r['lock']),
-      (1, True, True, True, False))
+check('failure: exit, said so, all put back, marker left',
+      (r['rc'], 'did NOT finish' in r['out'], r['job_on'], 'rc nextion-screen start' in r['calls'], r['lock'], r['mark']),
+      (1, True, True, True, False, True))
+r = run(mark=True)
+check('after a failed load: 115200, marker removed when it works', (r['args'].split()[-2:], r['mark']),
+      (['--baud', '115200'], False))
+r = run(mark=True, upload='exit 1')
+check('failing again: marker stays', r['mark'], True)
+r = run(opts=['--nextion-py'])
+d = r['dir']
+check('old loader when asked: arguments', r['args'].split()[1:], [d + '/app/nextion.py', d + '/a.tft', d + '/port', 'NX4832K035'])
+check('old loader: Python added and removed', STEPS(r),
+      ['apk update', 'apk py3-pyserial', 'rc status', 'rc stop', 'rc start', 'apk .nxflash', 'reboot after-restore'])
+r = run(opts=['--probe'])
+check('probe: only the port', r['args'].split(), ['nxload', '--probe', r['dir'] + '/port'])
+check('probe: display frozen meanwhile, all put back, no restart',
+      (r['rc'], 'T (stopped)' in r['during'], 'jobon' in r['during'], r['job_on'], STEPS(r), r['mark']),
+      (0, True, False, True, ['rc status', 'rc stop', 'rc start'], False))
+r = run(loader=False)
+check('no nxload: nothing touched', (r['rc'], 'nxload must be' in r['out'], r['calls'], r['display_alive']),
+      (1, True, '', True))
 for label, kw, words in [('answer no', {'answer': 'n'}, 'nothing was changed'),
                          ('no answer', {'answer': ''}, 'nothing was changed'),
                          ('not a .tft', {'name': 'a.zip'}, 'not a .tft'),

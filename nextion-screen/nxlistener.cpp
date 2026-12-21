@@ -64,6 +64,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -83,6 +84,7 @@
 #include <sstream>
 #include <signal.h>
 #include <string>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -101,6 +103,7 @@ static const char* USUAL[]   = {"sudo /usr/local/etc/Nextion_Support/", "sudo /h
 
 static std::mutex  g_lock;
 static std::string g_network = "NA|NA|NA";   // answer to getDMRnetwork
+static std::string g_lastMode;              // of the last transmission, empty until one is seen
 static std::string g_lastHeard = "";        // answer to getlhtime, empty until a call ends
 static std::string g_lastCall = "na|na|na|Heard|Data|Available|No Last";   // answer to getlhd
 // A caller as the last-heard pages show one
@@ -112,6 +115,9 @@ static std::vector<Heard> g_heard;           // last 16 callers, newest first, o
 static std::string g_userFile;               // RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY
 static std::string g_idFile = "/etc/mmdvmhost/DMRIds.dat";
 static std::string g_thermal = "/sys/class/thermal/thermal_zone0/temp";
+// The weather page: the location as getweather.sh finds it (this file is Pi-Star 5's), and what fetches the forecast
+static std::string g_mcpIni = "/etc/pistar-mcp/pistar-mcp.ini";
+static std::string g_fetchCmd = "wget -q -T 10 -O-";
 // ColorThemes.ini, the first that opens. /home survives Pi-Star updates; /etc is where Pi-Star 4 kept it.
 static std::string g_hostIni = "/etc/mmdvmhost/MMDVM-Host.ini";   // where the Pi-Star 5 Beta keeps the mode settings (Pi-Star 4: /etc/mmdvmhost)
 static std::string g_gatewayIni = "/etc/dmrclients/DMRGateway.ini";
@@ -1319,16 +1325,32 @@ static std::string userInfo(const std::string& args)
 	if (!(words >> who))
 		return "";
 	words >> fields;
+	// the commas the screen puts around a callsign on one page come off first: the script would not find those
+	who.erase(0, who.find_first_not_of(','));
+	who.erase(who.find_last_not_of(',') + 1U);
 	who = who.substr(0, who.find('/'));
 	who = who.substr(0, who.find('-'));
+	for (char& ch : who)
+		ch = (char)::toupper((unsigned char)ch);
 
 	FILE* f = who.empty() || g_userFile.empty() ? nullptr : ::fopen(g_userFile.c_str(), "r");
 	if (f == nullptr)
 		return "Not Found";
 	char line[512];
 	bool found = false;
-	while (!found && ::fgets(line, sizeof(line), f) != nullptr)
-		found = ::strstr(line, who.c_str()) != nullptr;
+	while (!found && ::fgets(line, sizeof(line), f) != nullptr) {      // only the ID or the callsign column, whole
+		const char* comma = ::strchr(line, ',');
+		if (comma == nullptr)
+			continue;
+		found = who.compare(0, std::string::npos, line, (size_t)(comma - line)) == 0;
+		const char* call = comma + 1;
+		size_t length = ::strcspn(call, ",\r\n");
+		if (!found && length == who.size()) {
+			found = true;
+			for (size_t i = 0; i < length && found; i++)
+				found = (char)::toupper((unsigned char)call[i]) == who[i];
+		}
+	}
 	::fclose(f);
 	if (!found)
 		return "Not Found";
@@ -1721,6 +1743,186 @@ static void copyThread(std::string which, unsigned int number)
 	}
 }
 
+// The weather page: getweather.sh of tag 2026-12-20-E done here. Same answer, same choice of units, the location rounded
+// to 2 decimals before it is sent to Open-Meteo, and each answer kept 30 minutes (here in memory, not in /tmp).
+struct Weather {
+	std::string line;
+	Clock::time_point at;
+};
+static std::mutex        g_wxLock;
+static Weather           g_wxKept[2];               // C, F
+static bool              g_wxRunning = false;
+static unsigned int      g_wxNumber = 0;            // where the answer being fetched goes
+static std::atomic<unsigned int> g_pageAsks(0);     // requests that mean the screen is on another page
+
+// The value of the first line that starts "key=", any case, without quotes
+static std::string keyLine(const std::string& path, const char* key, bool anyCase)
+{
+	std::ifstream f(path.c_str());
+	std::string line;
+	size_t length = ::strlen(key);
+	while (std::getline(f, line)) {
+		if (line.size() <= length || line[length] != '=')
+			continue;
+		if (anyCase ? ::strncasecmp(line.c_str(), key, length) != 0 : line.compare(0, length, key) != 0)
+			continue;
+		std::string value;
+		for (size_t i = length + 1U; i < line.size(); i++)
+			if (line[i] != '"' && line[i] != '\r')
+				value += line[i];
+		if (!value.empty())
+			return value;
+	}
+	return "";
+}
+
+static const char* weatherText(int code)
+{
+	switch (code) {
+		case 0: return "Clear";
+		case 1: return "Mainly clear";
+		case 2: return "Partly cloudy";
+		case 3: return "Overcast";
+		case 45: case 48: return "Fog";
+		case 56: case 57: return "Freezing drizzle";
+		case 61: return "Light rain";
+		case 63: return "Rain";
+		case 65: return "Heavy rain";
+		case 66: case 67: return "Freezing rain";
+		case 71: return "Light snow";
+		case 73: return "Snow";
+		case 75: return "Heavy snow";
+		case 77: return "Snow grains";
+		case 80: case 81: case 82: return "Showers";
+		case 85: case 86: return "Snow showers";
+		case 95: return "Thunderstorm";
+		case 96: case 99: return "T-storm, hail";
+		default: return code >= 51 && code <= 55 ? "Drizzle" : "Unknown";
+	}
+}
+
+// Open-Meteo's answer as the screen's line, empty if it is not one
+static std::string weatherLine(const std::string& text, bool fahrenheit, const std::string& place)
+{
+	json j = json::parse(text, nullptr, false);
+	if (j.is_discarded() || !j.is_object() || !j.contains("current") || !j["current"].is_object())
+		return "";
+	try {
+		const json& c = j["current"];
+		auto whole = [&c](const char* key) { return std::to_string(std::lround(c.at(key).get<double>())); };
+		static const char* const DIRECTIONS[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+		int code = c.at("weather_code").get<int>();
+		std::string time = c.at("time").get<std::string>();
+		time.erase(0, time.find('T') + 1U);
+		return whole("temperature_2m") + "|" + (fahrenheit ? "F" : "C") + "|" + weatherText(code) + "|" +
+				whole("relative_humidity_2m") + "|" + whole("wind_speed_10m") + "|" + (fahrenheit ? "mph" : "km/h") + "|" +
+				DIRECTIONS[(int)((c.at("wind_direction_10m").get<double>() + 22.5) / 45.0) % 8] + "|" +
+				whole("apparent_temperature") + "|" + std::to_string(code) + "|" + std::to_string(c.at("is_day").get<int>()) +
+				"|" + clean(place, 32) + "|" + clean(time, 8);
+	} catch (const std::exception&) {
+		return "";
+	}
+}
+
+static std::string fetch(const std::string& url)
+{
+	// the URL holds only our own text and two numbers written by us
+	std::string command = g_fetchCmd + " '" + url + "' 2>/dev/null </dev/null";
+	FILE* p = ::popen(command.c_str(), "r");
+	if (p == nullptr)
+		return "";
+	std::string out;
+	char part[512];
+	size_t n;
+	while ((n = ::fread(part, 1, sizeof(part), p)) > 0U && out.size() < 16384U)
+		out.append(part, n);
+	::pclose(p);
+	return out;
+}
+
+static void weatherThread(std::string url, bool fahrenheit, std::string place, unsigned int asks)
+{
+	std::string line = weatherLine(fetch(url), fahrenheit, place);
+	unsigned int number;
+	{
+		std::lock_guard<std::mutex> lock(g_wxLock);
+		Weather& kept = g_wxKept[fahrenheit ? 1 : 0];
+		if (!line.empty()) {
+			kept.line = line;
+			kept.at = Clock::now();
+		} else {
+			say("getweather: no answer from Open-Meteo");
+			line = kept.line.empty() ? "NA|NA|Weather not available" : kept.line;    // offline: the last good one
+		}
+		number = g_wxNumber;
+		g_wxRunning = false;
+	}
+	if (g_pageAsks != asks || g_callPage) {          // the page was left: its field numbers mean something else now
+		say("getweather: the page was left, answer kept for next time");
+		return;
+	}
+	say("getweather -> result%02u.txt = %s", number, line.c_str());
+	showResult(number, line);
+}
+
+static void startWeather(const std::string& args, unsigned int number)
+{
+	std::string lat, lon, place;
+	for (const std::string& path : {std::string("/etc/mmdvmhost"), g_mcpIni}) {
+		if (lat.empty())
+			lat = keyLine(path, "latitude", true);
+		if (lon.empty())
+			lon = keyLine(path, "longitude", true);
+		if (place.empty())
+			place = keyLine(path, "location", true);
+	}
+	std::string both = lat + lon;
+	if (both.empty() || both.find_first_not_of("0123456789.+-") != std::string::npos ||
+			(::atof(lat.c_str()) == 0.0 && ::atof(lon.c_str()) == 0.0)) {
+		showResult(number, "NA|NA|No location set");
+		say("getweather: no location set");
+		return;
+	}
+
+	size_t at = args.find_first_not_of(' ');
+	std::string unit = at == std::string::npos ? "" : args.substr(at);
+	if (unit != "C" && unit != "c" && unit != "F" && unit != "f") {     // by the callsign: US ones get Fahrenheit
+		std::string call = keyLine("/etc/mmdvmhost", "Callsign", false);
+		if (call.empty())
+			call = keyLine(g_hostIni, "Callsign", false);
+		char a = call.empty() ? ' ' : (char)::toupper((unsigned char)call[0]);
+		char b = call.size() < 2U ? ' ' : (char)::toupper((unsigned char)call[1]);
+		unit = a == 'K' || a == 'N' || a == 'W' || (a == 'A' && b >= 'A' && b <= 'L') ? "F" : "C";
+	}
+	bool fahrenheit = unit == "F" || unit == "f";
+
+	std::string kept;
+	{
+		std::lock_guard<std::mutex> lock(g_wxLock);
+		const Weather& w = g_wxKept[fahrenheit ? 1 : 0];
+		if (!w.line.empty() && Clock::now() - w.at < std::chrono::minutes(30))
+			kept = w.line;
+		else {
+			g_wxNumber = number;
+			if (g_wxRunning)
+				return;                          // one fetch at a time: it answers this request too
+			g_wxRunning = true;
+		}
+	}
+	if (!kept.empty()) {
+		say("getweather -> result%02u.txt = %s", number, kept.c_str());
+		showResult(number, kept);
+		return;
+	}
+	char position[80];
+	::snprintf(position, sizeof(position), "latitude=%.2f&longitude=%.2f", ::atof(lat.c_str()), ::atof(lon.c_str()));
+	std::string url = std::string("https://api.open-meteo.com/v1/forecast?") + position +
+			"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,"
+			"wind_direction_10m,is_day&timezone=auto" +
+			(fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh");
+	std::thread(weatherThread, url, fahrenheit, place, g_pageAsks.load()).detach();
+}
+
 static void startCopy(const std::string& args, unsigned int number)
 {
 	size_t at = args.find_first_not_of(' ');
@@ -1923,6 +2125,23 @@ static void onRequest(const unsigned char* data, int len)
 	noteForm(parsed);
 	if (script == "getlhtime" || script == "getDMRnetwork" || script == "getlhd")
 		mainPageSeen();
+	if (script != "gettemp" && script != "getuserinfo" && script != "getweather")
+		g_pageAsks++;
+	if (script == "getweather") {
+		startWeather(args, number);
+		return;
+	}
+	if (script == "getDMRnetwork") {
+		std::string mode;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			mode = g_lastMode;
+		}
+		if (!mode.empty() && mode != "DMR") {        // the script prints nothing: the mode's page has set the line
+			say("getDMRnetwork: the last call was %s, nothing sent", mode.c_str());
+			return;
+		}
+	}
 	if (script == "gitcopy") {
 		startCopy(args, number);
 		return;
@@ -1963,6 +2182,10 @@ static void onRequest(const unsigned char* data, int len)
 		return;
 	}
 	sendAnswer(reply);
+	// The screen does not copy the answer up over a line another mode's page wrote (seen after a D-Star call, tag
+	// 2026-12-20-E), so the network is written to the top line as well. Not NA: that is left to the screen.
+	if (script == "getDMRnetwork" && value != "NA|NA|NA")
+		toScreen("MMDVM.t105.txt=\"" + value + "\"");
 	if (script == "checkfortft")
 		refreshAgain();
 }
@@ -2200,6 +2423,16 @@ static void onHost(const std::string& payload)
 		}
 		return;
 	}
+	// getDMRnetwork.sh takes the mode from the log's last "transmission" line
+	for (const char* mode : {"DMR", "YSF", "P25", "NXDN", "D-Star", "M17"}) {
+		if (!j.contains(mode) || !j[mode].is_object())
+			continue;
+		std::string action = j[mode].value("action", "");
+		if (action == "start" || action == "late_entry" || action == "end" || action == "lost") {
+			std::lock_guard<std::mutex> lock(g_lock);
+			g_lastMode = mode;
+		}
+	}
 	for (const char* mode : {"DMR", "YSF", "P25", "NXDN", "D-Star"}) {
 		if (!j.contains(mode) || !j[mode].is_object())
 			continue;
@@ -2346,6 +2579,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-s")) screen = argv[i + 1];
 		else if (!::strcmp(argv[i], "-u")) user = argv[i + 1];
 		else if (!::strcmp(argv[i], "-g")) g_gatewayName = argv[i + 1];
+		else if (!::strcmp(argv[i], "-L")) g_mcpIni = argv[i + 1];          // for the tests
+		else if (!::strcmp(argv[i], "-E")) g_fetchCmd = argv[i + 1];        // for the tests
 		else if (!::strcmp(argv[i], "-r")) g_tgifId = argv[i + 1];
 		else if (!::strcmp(argv[i], "-A")) g_tgifServer = argv[i + 1];
 		else if (!::strcmp(argv[i], "-T")) g_themes = {argv[i + 1]};

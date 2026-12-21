@@ -248,6 +248,14 @@ trunking.
 
 ## Changes
 
+### 2026-12-20
+* Screen support: the **Local Weather** page of screen tag 2026-12-20-E works. Weather data by
+  [Open-Meteo.com](https://open-meteo.com/) ([CC BY 4.0](https://open-meteo.com/en/licence)). The hotspot's location,
+  rounded to about 1 km, is sent to Open-Meteo only when that page asks.
+* Screen support: caller lookup now matches the whole DMR ID or callsign, and the network line is left alone after a
+  call in another mode, as the Pi-Star 4 scripts now do.
+* Screen support: the DMR network line comes back after a D-Star call and then a DMR one.
+
 ### 2026-12-19
 * Screen support: the Flash page's **GIT Copy** buttons now work, running Phil's `gitcopy.sh`, and the page shows
   whether a screen file is ready. `git` is installed when needed. Flashing itself is not part of this.

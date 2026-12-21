@@ -28,7 +28,8 @@ The screen shows something else on Pi-Star 5 than the script would give it.
 
 | Script | Pi-Star 4 script answers | Pi-Star 5 listener answers |
 |---|---|---|
-| `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only |
+| `getDMRnetwork.sh` | A line for the current mode: DMR (gateway or direct), P25, YSF, NXDN or D-Star | The DMR gateway's network only; nothing after a call in another mode, as the script |
+| `getDMRnetwork.sh`, before any call | `NA\|NA\|NA` until the log holds a call | The network as soon as the gateway connects |
 | `getLH8.sh`, `getLH1.sh`, `getlhd.sh`, `getlhtime.sh` | From the log file, so earlier calls are there after a restart | Calls heard since the listener started |
 | `getLH8.sh` | Looks up YSF callers who are not in the list on hamdb.org | No lookup |
 | `getLH1.sh` | Reads a D-Star, YSF, P25 or NXDN log line as if it were DMR | Date, time, mode, caller, names, talkgroup or reflector, loss, duration |
@@ -128,11 +129,23 @@ fields of `getsystem.sh` and `getpiprofile.sh`.
   then line 13 into the same field, and repeats line 16.
 * `setallmode.sh`: see Apply Mode above.
 
+## Network line
+
+With the network answer, the listener also writes `MMDVM.t105` (the top line) directly. On tag 2026-12-20-E the line a
+D-Star page wrote stayed there although the answer was sent. Whether Pi-Star 4 does the same has not been checked.
+
 ## `getuserinfo.sh`
 
-As the script of tag cde495f: the first line of `user.csv` that has the text anywhere in it, so a callsign sent without
-commas can find a longer one. Unlike the script, letters that are not plain ASCII become `?`, and quotes and `|` are
-left out of a value, so they cannot break the screen's field.
+As the script of tag 2026-12-20-E: only the DMR ID or callsign column, whole, in any case. One difference: the listener
+takes off the commas that one page of the screen puts around a callsign. The script does not, so on Pi-Star 4 that page
+answers `Not Found`. Unlike the script, letters that are not plain ASCII become `?`, and quotes and `|` are left out of
+a value, so they cannot break the screen's field.
+
+## `getweather.sh`
+
+Done in the listener, as the script of tag 2026-12-20-E: same answer and units, location rounded to 2 decimals, each
+answer kept 30 minutes (in memory rather than `/tmp`, so a listener restart fetches again). It reads the location from
+`/etc/pistar-mcp/pistar-mcp.ini`. An answer that arrives after the screen has asked for another page is not written.
 
 ## Added on Pi-Star 5
 

@@ -15,8 +15,8 @@ QUICK = bool(os.environ.get('NXTEST_QUICK'))
 
 
 # NXTEST_ONLY=wifi (or several, with commas) runs the start-up checks and those sections only: use it while working on one
-# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu), wifi, flash (the Flash page) and stuck (the stuck-screen recovery).
-SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi', 'flash', 'stuck')
+# page. The sections are calls (network, last heard, command forms), colors, modes, menu (Auxiliary Menu), wifi, flash (the Flash page), weather and stuck (the stuck-screen recovery).
+SECTIONS = ('calls', 'colors', 'modes', 'menu', 'wifi', 'flash', 'weather', 'stuck')
 ONLY = set(filter(None, os.environ.get('NXTEST_ONLY', '').split(',')))
 if ONLY - set(SECTIONS):
     sys.exit('NXTEST_ONLY: no section called %s (there are: %s)' % (', '.join(sorted(ONLY - set(SECTIONS))), ', '.join(SECTIONS)))
@@ -411,7 +411,7 @@ def main(binary):
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
                              '-F', tmp + '/profiles.ini',
-                             '-Y', tmp + '/wifi.sh', '-Z', 'sh ' + tmp + '/copy.sh', '-I', tmp + '/spot', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
+                             '-L', tmp + '/mcp.ini', '-E', 'sh ' + tmp + '/fetch.sh', '-Y', tmp + '/wifi.sh', '-Z', 'sh ' + tmp + '/copy.sh', '-I', tmp + '/spot', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('nothing is sent to the screen unprompted', [p for p in got if p in (b'MMDVM.status.val=24', b'click S0,1')], [])
@@ -571,8 +571,9 @@ def main(binary):
             check('getuserinfo: single and paired fields', [info(' N0AAA %s' % f) for f in ('1', '2', '34')], ['1000001', 'N0AAA', 'Sam|'])
             check('getuserinfo: by DMR ID', info(' 1000001 2'), 'N0AAA')
             check('getuserinfo: what follows "/" or "-" is cut off', [info(' N0AAA/P 2'), info(' N0AAA-7 2')], ['N0AAA', 'N0AAA'])
-            check('getuserinfo: part of a callsign matches the first line that has it, as the script does', info(' N0AA 2'), 'N0AAA')
-            check('getuserinfo: with commas, part of a callsign does not', info(' ,N0AA, 2'), 'Not Found')
+            check('getuserinfo: part of a callsign or ID is not a match', [info(' N0AA 2'), info(' 100000 2')], ['Not Found'] * 2)
+            check('getuserinfo: any case', info(' n0aaa 2'), 'N0AAA')
+            check('getuserinfo: with commas, part of a callsign is not either', info(' ,N0AA, 2'), 'Not Found')
             check('getuserinfo: unknown callsign', info(' X9XXX 3567'), 'Not Found')
             check('getuserinfo: nothing to look up, or a field choice the script has not', [info(''), info(' N0AAA 99')], ['', ''])
             check('getuserinfo: shell characters are not answered', answers(1, 'getuserinfo.sh A;reboot') + answers(1, 'getuserinfo.sh $(id)'), [])
@@ -976,6 +977,99 @@ def main(binary):
             check('back on the main page: the result is not sent', [r for r in results(2.5) if not r.startswith('result09')], [])
             with open(tmp + '/log') as f:
                 check('but it is logged', 'late (not shown' in f.read(), True)
+        if wanted('weather'):
+            def fetcher(body):
+                with open(tmp + '/fetch.sh', 'w') as f:
+                    f.write('echo "$1" >> %s/fetch.urls\n%s\n' % (tmp, body))
+
+            def urls():
+                try:
+                    with open(tmp + '/fetch.urls') as f:
+                        return f.read().split()
+                except FileNotFoundError:
+                    return []
+
+            def weather(args='', wait=1.5, number=1):
+                return answers(number, 'getweather.sh' + args, wait=wait)
+
+            def said(value):
+                return ['result01.txt="%s"' % value]
+
+            def forecast(t, code, direction):
+                return ('{"latitude":1,"current_units":{"temperature_2m":"x"},"current":{"time":"2026-12-20T13:15",'
+                        '"temperature_2m":%s,"relative_humidity_2m":76,"apparent_temperature":-1.5,"weather_code":%d,'
+                        '"wind_speed_10m":25.6,"wind_direction_10m":%d,"is_day":1}}' % (t, code, direction))
+
+            def serve(*a):
+                with open(tmp + '/forecast.json', 'w') as f:
+                    f.write(forecast(*a))
+
+            with open(tmp + '/host.ini', 'w') as f:
+                f.write('[General]\nCallsign=WB0TST\n')
+            fetcher('cat %s/forecast.json' % tmp)
+            serve(6.4, 2, 225)
+            check('getweather: no location set', weather(), said('NA|NA|No location set'))
+            with open(tmp + '/mcp.ini', 'w') as f:
+                f.write('[radio]\nlatitude=0\nlongitude=0.0\nlocation=Nowhere\n')
+            check('getweather: 0,0 is no location', (weather(), urls()), (said('NA|NA|No location set'), []))
+            with open(tmp + '/mcp.ini', 'w') as f:
+                f.write('[dashboard]\npassword=x\n[radio]\nLongitude=-79.5149\nlocation="Grims|by"\nlatitude=43.1966\n')
+            fetcher('sleep 2\nexit 1')
+            pub.publish('display/nextion-out', request(1, 'getweather.sh'))
+            pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
+            check('getweather: the page was left while fetching, nothing is written to it',
+                  [p for t, p in screen.read(3.5) if p.startswith(b'result01')], [])
+            fetcher('exit 1')
+            check('getweather: no answer and nothing kept', weather(), said('NA|NA|Weather not available'))
+            fetcher('cat %s/forecast.json' % tmp)
+            fahrenheit = said('6|F|Partly cloudy|76|26|mph|SW|-2|2|1|Grimsby|13:15')
+            check('getweather: a US call sign gets F', weather(), fahrenheit)
+            url = urls()[-1]
+            check('getweather: the location is sent with 2 decimals, in F and mph',
+                  ('latitude=43.20&longitude=-79.51&' in url, url.endswith('&temperature_unit=fahrenheit&wind_speed_unit=mph'),
+                   url.startswith('https://api.open-meteo.com/v1/forecast?')), (True, True, True))
+            count = len(urls())
+            serve(30.0, 0, 0)
+            check('getweather: kept for 30 minutes, nothing fetched', (weather(), len(urls())), (fahrenheit, count))
+            serve(-2.5, 53, 350)
+            check('getweather C: its own answer, rounding away from zero, north, drizzle', weather(' C'),
+                  said('-3|C|Drizzle|76|26|km/h|N|-2|53|1|Grimsby|13:15'))
+            check('getweather C: km/h asked for', urls()[-1].endswith('&wind_speed_unit=kmh'), True)
+
+            with open(tmp + '/host.ini', 'w') as f:
+                f.write('[General]\nCallsign=VE3TST\n')
+            check('getweather: another call sign gets C, the kept one', weather(), said('-3|C|Drizzle|76|26|km/h|N|-2|53|1|Grimsby|13:15'))
+
+            def transmission(of):
+                pub.publish('host/json', '{"%s":{"action":"end","duration":2.0,"loss":0.0,"slot":2}}' % of)
+                time.sleep(0.3)
+                screen.read(0.3)
+
+            transmission('DMR')
+            check('getDMRnetwork after a DMR call', len(answers(9, 'getDMRnetwork.sh')), 1)
+            for name in ('D-Star', 'YSF', 'P25', 'NXDN', 'M17'):
+                transmission(name)
+                check('getDMRnetwork after a %s call: nothing, as the script' % name, answers(9, 'getDMRnetwork.sh'), [])
+            transmission('DMR')
+            check('and after DMR again', len(answers(9, 'getDMRnetwork.sh')), 1)
+            pub.publish('dmr-gateway/network', '{"network":{"locked":true,"id":2,"name":"TGIF_Network"}}', retain=True)
+            time.sleep(0.5)
+            screen.read(0.3)
+
+            def line():
+                pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
+                return [p.decode() for t, p in screen.read(1.5) if p.startswith((b'result', b'MMDVM.t105', b'click'))]
+
+            check('the network is also written over the top line, after the click', line(),
+                  ['result09.txt="DMR TGIF GW:2"', 'click S0,1', 'MMDVM.t105.txt="DMR TGIF GW:2"'])
+            transmission('D-Star')
+            check('but not after a D-Star call', line(), [])
+            transmission('DMR')
+            pub.publish('dmr-gateway/network', '{"network":{"locked":false}}', retain=True)
+            time.sleep(0.5)
+            screen.read(0.3)
+            check('and NA is not written over it', line(), ['result09.txt="NA|NA|NA"', 'click S0,1'])
+
         if ONLY:
             if 'stuck' in ONLY:
                 proc.terminate()                    # the recovery tests start a listener of their own

@@ -251,10 +251,18 @@ trunking.
 ### 2026-12-21
 * Screen loading: `nextion-screen/nxflash.sh` now uses `nxload` (new, `nxload.cpp`, committed built as one static ARMv6
   program), so nothing is installed for a load. Measured by hand on a Pi 4B (NX4832K035, CP2102 adapter, 12.6 MB design):
-  190 s in all, against about 45 minutes with `nextion.py`. The script with `nxload` is tested with stand-ins only.
+  190 s in all, against about 45 minutes with `nextion.py`. The script with `nxload` has since loaded a design on a Pi-Star 5
+  and a Pi-Star 4 hotspot (178 to 192 s of sending at 921600). The 115200 retry and `--nextion-py` are not yet tried there.
 * `nxflash.sh --nextion-py FILE.tft` uses the old loader; it is never chosen by itself. `nxflash.sh --probe` loads
   nothing and tests which speeds the screen takes. After a load that failed once sending had begun, the next one is sent
   at 115200. The newer upload command (`nxload --fast`) is not used: it is tested only against a pretend screen.
+* `nxflash.sh` also runs on Pi-Star 4. There it takes the screen's port from `[NextionDriver]`, and stops NextionDriver,
+  MMDVMHost, the MMDVMHost timer, the watchdog and cron for the load: **the radio is off until the load ends.** A good
+  load restarts the hotspot; after a failed one everything stopped is started again. A read-only card is made writable
+  only to write or remove the failed-load marker, then set back. Nothing is installed, for either loader. Tested with
+  stand-ins, and the card's remount on a real read-only filesystem on a PC.
+* Pi-Star 4: if calls don't show on the screen after the restart, run `sudo systemctl restart mmdvmhost`. MMDVMHost can
+  start before NextionDriver is ready for it (seen on both restarts of one hotspot; once it recovered by itself).
 
 ### 2026-12-20
 * Screen support: the **Local Weather** page of screen tag 2026-12-20-E works. Weather data by

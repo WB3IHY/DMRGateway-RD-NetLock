@@ -5,15 +5,30 @@
 #     sudo sh nxflash.sh --probe                        loads nothing, tests which speeds the screen takes
 # The upload is done by nxload (nxload.cpp). nextion.py is the Pi-Star 4 script, unchanged; Python is installed for
 # it and removed again. It is used only when asked for.
-# Only the screen goes off: MMDVM-Display is frozen (not stopped, so Pi-Star MCP does not start another), the screen
-# listener is stopped and its 15 minute job switched off, and all three are put back whatever happens.
+# Pi-Star 5: only the screen goes off. MMDVM-Display is frozen (not stopped, so Pi-Star MCP does not start another), the
+# screen listener is stopped and its 15 minute job switched off, and all three are put back whatever happens.
+# Pi-Star 4: NextionDriver holds the screen, and MMDVMHost needs it, so the radio is off during a load. Both are stopped,
+# with what would start them again (the watchdog, the MMDVMHost timer and cron), and started again if the load fails.
 # After a load that worked the hotspot restarts, as on Pi-Star 4: without that the screen was left refreshing.
 # A load that fails after sending began leaves a marker file, and the next nxload run sends at 115200.
 # GPL v2 or later.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-INI=${NXF_INI:-/etc/mmdvmhost/MMDVM-Display.ini}
+OS=${NXF_OS:-}
+if [ -z "$OS" ]; then
+	if [ -f /etc/pistar-os-release ]; then OS=5; elif [ -f /etc/pistar-release ]; then OS=4; fi
+fi
+if [ "$OS" = 4 ]; then
+	INI=${NXF_INI:-/etc/mmdvmhost}
+else
+	INI=${NXF_INI:-/etc/mmdvmhost/MMDVM-Display.ini}
+fi
+SYSTEMCTL=${NXF_SYSTEMCTL:-/bin/systemctl}
+MOUNT=${NXF_MOUNT:-/bin/mount}
+ROOT=${NXF_ROOT:-/}
+# Pi-Star 4: in the order they are stopped, so that nothing starts the screen's programs again
+SERVICES="pistar-watchdog.timer pistar-watchdog.service mmdvmhost.timer cron.service mmdvmhost.service nextiondriver.service"
 JOB=${NXF_JOB:-/etc/periodic/15min/nextion-screen}
 APK=${NXF_APK:-/sbin/apk}
 RC=${NXF_RC:-/sbin/rc-service}
@@ -32,6 +47,7 @@ say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run this with sudo"
+[ "$OS" = 4 ] || [ "$OS" = 5 ] || die "this is not Pi-Star"
 old= probe=
 case "${1:-}" in
 	--nextion-py) old=1; shift ;;
@@ -54,12 +70,18 @@ else
 	[ -x "$LOADER" ] || chmod +x "$LOADER" 2>/dev/null || true
 	case "$("$LOADER" 2>&1 || true)" in
 		*"use: nxload"*) ;;
-		*) die "$LOADER does not run here (in /tmp nothing may run: use your home folder)" ;;
+		*) die "$LOADER does not run here. Put it in your home folder and do: chmod +x $LOADER" ;;
 	esac
 fi
-port=$(sed -n '/^\[Nextion\]/,/^\[/s/^Port=//p' "$INI" | tail -1 | tr -d '\r ')
-[ -n "$port" ] && [ "$port" != modem ] || die "MMDVM-Display has no screen on a serial port of its own"
+ini_port() { sed -n "/^\[$1\]/,/^\[/s/^Port=//p" "$INI" | tail -1 | tr -d '\r '; }
+port=
+# with NextionDriver, [Nextion] names its virtual port and the screen is on [NextionDriver]'s
+[ "$OS" != 4 ] || port=$(ini_port NextionDriver)
+[ -n "$port" ] || port=$(ini_port Nextion)
+[ -n "$port" ] && [ "$port" != modem ] || die "no screen on a serial port of its own is set up"
 [ -e "$port" ] || die "no screen port $port"
+[ "$OS" != 4 ] || [ -z "$old" ] || "$PY" -c 'import serial' 2>/dev/null ||
+	die "Python's serial module is missing: sudo apt install python3-serial"
 
 slow=
 [ -n "$old" ] || [ -n "$probe" ] || [ ! -f "$MARK" ] || slow=1
@@ -67,16 +89,18 @@ slow=
 say "Screen: $MODEL on $port"
 if [ -n "$probe" ]; then
 	say "The screen stops while its speeds are tested. Nothing is loaded."
+	[ "$OS" != 4 ] || say "The radio is off meanwhile."
 	printf 'Test it now? (y/n) [n]: '
 else
 	if [ -n "$old" ]; then
-		say "The screen stops for 20 to 45 minutes. Do not remove power. The radio side stays on."
+		say "The screen stops for 20 to 45 minutes. Do not remove power."
 	elif [ -n "$slow" ]; then
 		say "The last load failed, so this one is sent at 115200: the screen stops for about 20 minutes."
-		say "Do not remove power. The radio side stays on."
+		say "Do not remove power."
 	else
-		say "The screen stops for a few minutes. Do not remove power. The radio side stays on."
+		say "The screen stops for a few minutes. Do not remove power."
 	fi
+	if [ "$OS" = 4 ]; then say "THE RADIO IS OFF during the load."; else say "The radio side stays on."; fi
 	say "When the load has worked the hotspot restarts by itself."
 	printf 'Load it now? (y/n) [n]: '
 fi
@@ -84,17 +108,37 @@ read -r answer || answer=
 case "$answer" in y | Y) ;; *) die "nothing was changed" ;; esac
 
 mkdir "$LOCK" 2>/dev/null || die "another load is running (if not: sudo rmdir $LOCK)"
-added= listener= job= held= ok= started= marked=
+added= listener= job= held= ok= started= marked= stopped=
+
+# the marker is on the card, which on Pi-Star 4 is often read-only: then it is opened for this and closed again
+on_card() {
+	"$@" 2>/dev/null && return 0
+	[ "$OS" = 4 ] && "$MOUNT" -o remount,rw "$ROOT" 2>/dev/null || return 1
+	"$@" 2>/dev/null && done_=0 || done_=1
+	sync
+	"$MOUNT" -o remount,ro "$ROOT" 2>/dev/null || say "The card stayed writable; a restart puts it back." || true
+	return $done_
+}
+write_mark() { ( : >"$MARK" ) 2>/dev/null; }
 
 # once sending has begun, remember it: cleared again by a load that works
 mark_if_sending() {
 	[ -n "$started" ] && [ -z "$marked" ] || return 0
 	grep -q -e '^Sending ' -e 'Downloading' "$LOG" 2>/dev/null || return 0
 	marked=1
-	{ : >"$MARK"; } 2>/dev/null || say "Could not write $MARK"
+	on_card write_mark || say "Could not write $MARK: give the next load after a failure by hand, at 115200" || true
 }
 
+# stop what holds the screen; called again during the load, in case something started it
 hold_display() {
+	if [ "$OS" = 4 ]; then
+		for s in $SERVICES; do
+			"$SYSTEMCTL" is-active --quiet "$s" 2>/dev/null || continue
+			case " $stopped " in *" $s "*) ;; *) stopped="$stopped $s" ;; esac
+			"$SYSTEMCTL" stop "$s" >/dev/null 2>&1 || say "Could not stop $s" || true
+		done
+		return 0
+	fi
 	for p in $(pidof MMDVM-Display || true); do
 		kill -STOP "$p" 2>/dev/null && held="$held $p"
 	done
@@ -112,14 +156,26 @@ port_busy() {
 	return 1
 }
 
+# Pi-Star 4: start again what was stopped, the last one stopped first
+start_again() {
+	back=
+	for s in $stopped; do back="$s $back"; done
+	for s in $back; do
+		"$SYSTEMCTL" start "$s" >/dev/null 2>&1 || say "Start it with: sudo systemctl start $s"
+	done
+}
+
 cleanup() {
 	rc=$?
 	trap - EXIT
+	set +e          # a lost terminal must not stop the putting back
 	# a frozen display program is ended once thawed, and Pi-Star starts a fresh one
 	for p in $held; do
 		kill "$p" 2>/dev/null || true
 		kill -CONT "$p" 2>/dev/null || true
 	done
+	# after a good load the restart brings Pi-Star 4's programs back
+	[ -n "$ok" ] || start_again
 	[ -z "$job" ] || chmod +x "$JOB" || true
 	[ -z "$listener" ] || "$RC" nextion-screen start >/dev/null 2>&1 || say "Start the listener with: sudo rc-service nextion-screen start"
 	[ -z "$added" ] || "$APK" del .nxflash >/dev/null 2>&1 || say "Remove Python with: sudo apk del .nxflash"
@@ -133,28 +189,30 @@ cleanup() {
 	# last, so that the job and the listener are back first
 	if [ -n "$ok" ]; then
 		say "Restarting the hotspot..."
-		"$REBOOT" || say "Restart it with: sudo reboot"
+		"$REBOOT" || { say "Restart it with: sudo reboot"; start_again; }
 	fi
 	exit $rc
 }
 trap cleanup EXIT
 # a dropped SSH session or Ctrl-C must not stop a load half way
-trap '' HUP INT TERM
+trap '' HUP INT TERM PIPE
 
-if [ -n "$old" ]; then
+if [ -n "$old" ] && [ "$OS" = 5 ]; then
 	say "Installing Python (removed again afterwards)..."
 	( umask 022; "$APK" update >/dev/null ) || die "cannot reach the package servers"
 	added=1
 	( umask 022; "$APK" add --virtual .nxflash python3 py3-pyserial ) >"$LOG" 2>&1 || die "Python did not install, see $LOG"
 fi
 
-if [ -x "$JOB" ]; then
-	job=1
-	chmod -x "$JOB"
-fi
-if "$RC" nextion-screen status >/dev/null 2>&1; then
-	listener=1
-	"$RC" nextion-screen stop >/dev/null 2>&1 || die "the screen listener would not stop"
+if [ "$OS" = 5 ]; then
+	if [ -x "$JOB" ]; then
+		job=1
+		chmod -x "$JOB"
+	fi
+	if "$RC" nextion-screen status >/dev/null 2>&1; then
+		listener=1
+		"$RC" nextion-screen stop >/dev/null 2>&1 || die "the screen listener would not stop"
+	fi
 fi
 hold_display
 sleep 1
@@ -189,7 +247,7 @@ if [ -n "$probe" ]; then
 fi
 if wait "$pid"; then
 	ok=1
-	rm -f "$MARK" || say "Could not remove $MARK"
+	[ ! -f "$MARK" ] || on_card rm -f "$MARK" || say "Could not remove $MARK" || true
 	say "Done: the design is on the screen."
 else
 	mark_if_sending

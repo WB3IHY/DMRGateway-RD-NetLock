@@ -20,8 +20,13 @@ def stub(path, body):
     os.chmod(path, 0o755)
 
 
+SERVICES = ('pistar-watchdog.timer pistar-watchdog.service mmdvmhost.timer cron.service mmdvmhost.service '
+            'nextiondriver.service').split()
+INI4 = '[Nextion]\nPort=/dev/ttyNextionDriver\n\n[NextionDriver]\nSendUserDataMask=1\nPort=%s\nLogLevel=2\n'
+
+
 def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=False,
-        opts=(), mark=False, loader=True):
+        opts=(), mark=False, loader=True, os4=False, card_ro=False, ini=None):
     d = tempfile.mkdtemp()
     os.mkdir(d + '/bin')
     os.mkdir(d + '/app')
@@ -40,20 +45,36 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
         stub(d + '/app/nxload', '[ $# = 0 ] && { echo "ERROR: use: nxload FILE.tft PORT"; exit 1; }\n'
              'grep "^State" /proc/%d/status >%s/during; test -x %s/job && echo jobon >>%s/during\n'
              'echo "nxload $*" >%s/args; echo "Sending 200000 bytes"; sleep 2; %s' % (display.pid, d, d, d, d, upload))
+    # the card the marker is on; "read-only" is a folder nothing can be made in, which the fake mount opens
+    os.mkdir(d + '/card')
     if mark:
-        open(d + '/app/nxflash.failed', 'w').close()
+        open(d + '/card/nxflash.failed', 'w').close()
+    if card_ro:
+        os.chmod(d + '/card', 0o555)
+    stub(d + '/bin/mount', 'echo "mount $2" >>%s/calls; case $2 in *rw) chmod 755 %s/card ;; *) chmod 555 %s/card ;; esac'
+         % (d, d, d))
+    # Pi-Star 4's services: active while their file is in up/
+    os.mkdir(d + '/up')
+    for s in SERVICES:
+        open(d + '/up/' + s, 'w').close()
+    stub(d + '/bin/systemctl', 'for a; do s=$a; done\ncase $1 in is-active) [ -f %s/up/$s ] ;; '
+         'stop) echo "stop $s" >>%s/calls; rm %s/up/$s ;; start) echo "start $s" >>%s/calls; : >%s/up/$s ;; esac'
+         % (d, d, d, d, d))
     stub(d + '/job', ':')
     stub(d + '/bin/reboot', 'test -x %s/job && echo "reboot after-restore" >>%s/calls' % (d, d))
     open(d + '/port', 'w').close()
     holder = None
     if busy:
         holder = subprocess.Popen(['sleep', '60'], stdin=open(d + '/port'))
-    open(d + '/ini', 'w').write('[General]\nDisplay=Nextion\n[Nextion]\nPort=%s\nSpeed=115200\n[OLED]\nType=3\n'
-                                % (port or d + '/port'))
+    text = ('[General]\nDisplay=Nextion\n[Nextion]\nPort=%s\nSpeed=115200\n[OLED]\nType=3\n' % (port or d + '/port'))
+    if ini:
+        text = ini % (port or d + '/port')
+    open(d + '/ini', 'w').write(text)
     open(d + '/' + name, 'wb').write(b'x' * size)
     env = dict(os.environ, PATH=d + '/bin:' + os.environ['PATH'], NXF_INI=d + '/ini', NXF_JOB=d + '/job',
                NXF_APK=d + '/bin/apk', NXF_REBOOT=d + '/bin/reboot', NXF_RC=d + '/bin/rc', NXF_PY=d + '/bin/py', NXF_LOG=d + '/log',
-               NXF_LOCK=d + '/lock', NXF_EVERY='1')
+               NXF_LOCK=d + '/lock', NXF_EVERY='1', NXF_OS='4' if os4 else '5', NXF_SYSTEMCTL=d + '/bin/systemctl',
+               NXF_MOUNT=d + '/bin/mount', NXF_ROOT=d + '/card', NXF_MARK=d + '/card/nxflash.failed')
     words = list(opts) + ([] if '--probe' in opts else [d + '/' + name])
     p = subprocess.run(['sh', d + '/app/nxflash.sh'] + words, input=answer + '\n', env=env,
                        capture_output=True, text=True, timeout=60)
@@ -61,7 +82,8 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
     read = lambda f: open(d + '/' + f).read() if os.path.exists(d + '/' + f) else ''
     r = {'rc': p.returncode, 'out': p.stdout + p.stderr, 'calls': read('calls'), 'during': read('during'),
          'args': read('args'), 'display_alive': display.poll() is None, 'job_on': os.access(d + '/job', os.X_OK),
-         'lock': os.path.exists(d + '/lock'), 'dir': d, 'mark': os.path.exists(d + '/app/nxflash.failed')}
+         'lock': os.path.exists(d + '/lock'), 'dir': d, 'mark': os.path.exists(d + '/card/nxflash.failed'), 'up': sorted(os.listdir(d + '/up')),
+         'ro': not os.access(d + '/card', os.W_OK)}
     for proc in (display, holder):
         if proc and proc.poll() is None:
             proc.kill()
@@ -112,5 +134,35 @@ r = run(busy=True)
 check('port held by another: nothing sent, all put back',
       (r['rc'], 'still has' in r['out'], r['args'], r['job_on'], 'rc nextion-screen start' in r['calls']),
       (1, True, '', True, True))
+STOPS = ['stop ' + s for s in SERVICES]
+STARTS = ['start ' + s for s in reversed(SERVICES)]
+four = dict(os4=True, ini=INI4)
+r = run(**four)
+calls = r['calls'].splitlines()
+check('Pi-Star 4: works, screen port from [NextionDriver]', (r['rc'], r['args'].split()[2]), (0, r['dir'] + '/port'))
+check('Pi-Star 4: all stopped in order, then only the restart', (calls[:6], calls[6:], r['up']),
+      (STOPS, ['reboot after-restore'], []))
+r = run(upload='exit 1', **four)
+check('Pi-Star 4 failure: all started again, marker, no restart',
+      (r['rc'], r['calls'].splitlines(), r['up'], r['mark'], 'mount' in r['calls']),
+      (1, STOPS + STARTS, sorted(SERVICES), True, False))
+r = run(upload='exit 1', card_ro=True, **four)
+check('read-only card, failure: marker written, card read-only again', (r['mark'], r['ro'], r['up']),
+      (True, True, sorted(SERVICES)))
+check('read-only card: opened and closed once',
+      [c for c in r['calls'].splitlines() if 'mount' in c], ['mount remount,rw', 'mount remount,ro'])
+r = run(mark=True, card_ro=True, **four)
+check('read-only card, good load: 115200, marker removed, read-only again',
+      (r['args'].split()[-2:], r['mark'], r['ro']), (['--baud', '115200'], False, True))
+r = run(opts=['--probe'], **four)
+check('Pi-Star 4 probe: stopped and started again, no restart',
+      (r['rc'], r['calls'].splitlines(), r['up']), (0, STOPS + STARTS, sorted(SERVICES)))
+r = run(busy=True, **four)
+check('Pi-Star 4 port held by another: nothing sent, all started again', (r['rc'], r['args'], r['up']),
+      (1, '', sorted(SERVICES)))
+r = run(opts=['--nextion-py'], **four)
+check('Pi-Star 4 old loader: nothing installed', ('apk' in r['calls'], 'nextion.py' in r['args']), (False, True))
+r = run(answer='n', **four)
+check('Pi-Star 4 answer no: nothing stopped', (r['calls'], r['up']), ('', sorted(SERVICES)))
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

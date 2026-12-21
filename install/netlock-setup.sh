@@ -1337,7 +1337,8 @@ pick_design() {
 	home=$(dirname "$HOME_DIR")
 	places=${TFT_DIRS:-"$home $home/nxflash $home/TGIFSpot $home/Nextion_Temp /usr/local/etc"}
 	list=$(for p in $places; do for f in "$p"/*.tft; do
-		[ -f "$f" ] && [ "$(wc -c <"$f")" -ge 100000 ] && printf '%s\n' "$f"; done; done)
+		# an "if": a last file that does not count must not end the script (dash stops on it)
+		if [ -f "$f" ] && [ "$(wc -c <"$f")" -ge 100000 ]; then printf '%s\n' "$f"; fi; done; done)
 	nl='
 '
 	old=$IFS IFS=$nl i=0

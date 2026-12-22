@@ -939,15 +939,36 @@ def main(binary):
             ask(2, 'checkfortft.sh')
             check('no screen file', results(1.2), [missing])
             open(tmp + '/spot/NX4832K035.tft', 'w').close()
+            stamp = time.mktime((2026, 12, 22, 14, 5, 9, 0, 0, -1))
+            os.utime(tmp + '/spot/NX4832K035.tft', (stamp, stamp))
             ask(2, 'checkfortft.sh')
-            check('screen file, no tag', results(1.2), ['result02.txt="NX4832K035.tft File Found!\\r Repo Tag: none"'])
+            check('screen file, no tag', results(1.2), ['result02.txt="NX4832K035.tft 2026-12-22 14:05\\r Repo Tag: none"'])
             with open(tmp + '/spot/tag.txt', 'w') as f:
                 f.write('v1"x\nmore\n')
-            found = 'result02.txt="NX4832K035.tft File Found!\\r Repo Tag: v1x"'
+            found = 'result02.txt="NX4832K035.tft 2026-12-22 14:05\\r Repo Tag: v1x"'
             ask(2, 'checkfortft.sh')
             check('screen file and tag', results(1.2), [found])
 
             done = 'result01.txt="NX4832K035 Ready to Flash!\\r v1 3 secs"'
+            def flag(args):
+                ask(1, 'getflag.sh' + args)
+                return results(1.2)
+
+            def said(value):
+                return ['result01.txt="%s"' % value]
+
+            check('getflag: no table', flag(' N0AAA'), said('Not Found'))
+            with open(tmp + '/spot/flags.txt', 'w') as f:
+                f.write('# prefix flag [user picture]\nN 246\nN0 100\nEA 216\nEA7KDO 216 295\nVE 59\r\n\nBAD\n')
+            check('getflag: longest prefix, a user picture, as the screen puts commas',
+                  [flag(' ,N0AAA,'), flag(' N1AAA'), flag(' ea7kdo'), flag(' EA1AA')],
+                  [said('100|'), said('246|'), said('216|295'), said('216|')])
+            check('getflag: what follows "/" or "-" is cut off, CRLF line',
+                  [flag(' VE3RD/P'), flag(' VE3RD-7')], [said('59|')] * 2)
+            check('getflag: unknown, nothing, a line with no flag',
+                  [flag(' X9XXX'), flag(''), flag(' BAD')], [said('Not Found')] * 3)
+            check('getflag: shell characters are not answered', flag(' A;reboot'), [])
+            os.remove(tmp + '/spot/flags.txt')
             copier('sleep 2\necho chatter\nprintf "NX4832K035 Ready to Flash!\\r v1 3 secs\\n"')
             ask(1, 'gitcopy.sh NX4832K035 Upgrade')
             ask(2, 'checkfortft.sh')

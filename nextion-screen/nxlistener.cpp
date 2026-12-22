@@ -47,6 +47,8 @@
  * The Flash page: gitcopy.sh is run through nxgitcopy.sh (-Z), in the background, and its last line shown when it ends.
  * checkfortft.sh is answered from the screen package's folder (-I), after a download that is still running.
  *
+ * getflag.sh (the flag on the call pages) is answered from flags.txt in the same folder.
+ *
  * The top line (getDMRnetwork) is the network the gateway last published, but only while a process of that name (-g,
  * default DMRGateway) is running: a gateway that has stopped or crashed leaves its retained message behind, so without
  * this the line would keep showing a network. No gateway process gives NA|NA|NA, as a stock gateway does.
@@ -275,7 +277,7 @@ static void modeChanged(bool away)
 // Called for every request the screen makes, with the script's name and its arguments.
 static void screenPageSeen(const std::string& script, const std::string& args)
 {
-	if (script == "gettemp" || script == "getuserinfo")       // asked from more than one page: says nothing about which
+	if (script == "gettemp" || script == "getuserinfo" || script == "getflag")       // asked from more than one page: says nothing about which
 		return;
 	std::lock_guard<std::mutex> lock(g_recLock);
 	if (script == "getcolorset") {
@@ -1375,6 +1377,42 @@ static std::string userInfo(const std::string& args)
 	return out;
 }
 
+// getflag.sh CALL: the screen's picture numbers for a callsign, "flag|user picture", from flags.txt in the screen
+// package (lines: prefix flag [user picture]). The longest prefix that matches wins, and of two equal lines the later.
+static std::string flagFor(const std::string& args)
+{
+	std::string who;
+	for (char ch : args)
+		if (ch != ',' && ch != ' ')
+			who += (char)::toupper((unsigned char)ch);
+	who = who.substr(0, who.find('/'));
+	who = who.substr(0, who.find('-'));
+
+	FILE* f = who.empty() ? nullptr : ::fopen((g_spotDir + "/flags.txt").c_str(), "r");
+	if (f == nullptr)
+		return "Not Found";
+	char line[256];
+	std::string out = "Not Found";
+	size_t longest = 0U;
+	while (::fgets(line, sizeof(line), f) != nullptr) {
+		if (line[0] == '#')
+			continue;
+		std::istringstream words(line);
+		std::string prefix, flag, picture;
+		if (!(words >> prefix >> flag))
+			continue;
+		words >> picture;
+		for (char& ch : prefix)
+			ch = (char)::toupper((unsigned char)ch);
+		if (prefix.size() >= longest && who.compare(0, prefix.size(), prefix) == 0) {
+			longest = prefix.size();
+			out = clean(flag, 8) + "|" + clean(picture, 8);
+		}
+	}
+	::fclose(f);
+	return out;
+}
+
 static bool answerFor(const std::string& script, const std::string& args, std::string& out)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -1422,6 +1460,8 @@ static bool answerFor(const std::string& script, const std::string& args, std::s
 		out = heardDetail(args);
 	else if (script == "getuserinfo")
 		out = userInfo(args);
+	else if (script == "getflag")
+		out = flagFor(args);
 	else if (script == "getlhd")
 		out = g_lastCall;
 	else if (script == "getlhtime")
@@ -1632,14 +1672,19 @@ static bool              g_gitRunning = false;
 static bool              g_gitLeft = false;        // the main page asked for its fields: the Flash page is gone
 static unsigned int      g_tftWaiting = 0;         // checkfortft's reply number, held until the download ends
 
-// As checkfortft.sh: the screen file in TGIFSpot, and the tag gitcopy.sh wrote beside it. "\r" is the screen's new line.
+// As checkfortft.sh: the screen file in TGIFSpot with its date, and the tag gitcopy.sh wrote beside it. "\r" is the screen's new line.
 static std::string tftAnswer()
 {
 	struct stat st;
 	if (::stat((g_spotDir + "/NX4832K035.tft").c_str(), &st) != 0 || !S_ISREG(st.st_mode))
 		return "No TFT File Available to Flash - Try Again";
 	std::string tag = field(fileLine(g_spotDir + "/tag.txt", 1U));
-	return "NX4832K035.tft File Found!\\r Repo Tag: " + (tag.empty() ? std::string("none") : tag);
+	// the screen's page checks the first 10 characters, the model
+	char when[32];
+	struct tm local;
+	if (::localtime_r(&st.st_mtime, &local) == nullptr || ::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &local) == 0U)
+		::snprintf(when, sizeof(when), "Found!");
+	return std::string("NX4832K035.tft ") + when + "\\r Repo Tag: " + (tag.empty() ? std::string("none") : tag);
 }
 
 // The Flash page fills "Display Model" only on the refresh after the one that brought checkfortft's answer (tried on the
@@ -2115,7 +2160,7 @@ static void onRequest(const unsigned char* data, int len)
 	for (char c : args) {               // nothing but plain words may follow the script name
 		// a callsign asked about may carry a suffix: "N0CALL/P". It is only compared, never used as a path
 		if (!::isalnum((unsigned char)c) && c != ' ' && c != '_' && c != '-' && !(c == '/' && script == "getLH1") &&
-				!((c == '/' || c == ',') && script == "getuserinfo")) {
+				!((c == '/' || c == ',') && (script == "getuserinfo" || script == "getflag"))) {
 			say("ignored: %s (arguments not understood)", script.c_str());
 			return;
 		}
@@ -2125,7 +2170,7 @@ static void onRequest(const unsigned char* data, int len)
 	noteForm(parsed);
 	if (script == "getlhtime" || script == "getDMRnetwork" || script == "getlhd")
 		mainPageSeen();
-	if (script != "gettemp" && script != "getuserinfo" && script != "getweather")
+	if (script != "gettemp" && script != "getuserinfo" && script != "getflag" && script != "getweather")
 		g_pageAsks++;
 	if (script == "getweather") {
 		startWeather(args, number);

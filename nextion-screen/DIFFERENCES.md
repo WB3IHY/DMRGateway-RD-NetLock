@@ -93,6 +93,7 @@ Where Pi-Star 5 differs:
 
 The listener runs Phil's `gitcopy.sh` unchanged (tag `Tagged-for-WB3IHY`, in `/home/pi-star/Scripts`), as root through
 `nxgitcopy.sh`, and shows its last line. `checkfortft.sh` is answered by the listener as the script in the package does.
+`getflag.sh` (the flags on the call pages) is answered by the listener from the package's `flags.txt`.
 
 * After the `checkfortft.sh` answer the listener refreshes the page a second time: without it "Display Model" stays
   blank and both GIT Copy buttons refuse.

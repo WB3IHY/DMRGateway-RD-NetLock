@@ -283,6 +283,10 @@ trunking.
 * Pi-Star 4: if calls don't show on the screen after the restart, run `sudo systemctl restart mmdvmhost`. MMDVMHost can
   start before NextionDriver is ready for it (seen on both restarts of one hotspot; once it recovered by itself).
 
+### 2026-12-22
+* Screen support: the flags on the call pages of screen tag 2026-12-22-B work (`getflag.sh`, answered from the
+  package's `flags.txt`), and the Flash page shows the screen file's date.
+
 ### 2026-12-20
 * Screen support: the **Local Weather** page of screen tag 2026-12-20-E works. Weather data by
   [Open-Meteo.com](https://open-meteo.com/) ([CC BY 4.0](https://open-meteo.com/en/licence)). The hotspot's location,

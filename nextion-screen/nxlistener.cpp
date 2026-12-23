@@ -2049,6 +2049,8 @@ static void applyModes(const std::string& args)
 	startApply(values);
 }
 
+static void flashButton();
+
 // Buttons that want no reply: 0xF1 or 0xF0 and then the command, with no reply number. True if it was one of ours.
 static bool onButton(const std::string& command)
 {
@@ -2094,6 +2096,11 @@ static bool onButton(const std::string& command)
 	if (c.script == "savewifiprofile" || c.script == "savewifipri" || c.script == "savewifistr") {
 		noteForm(c);
 		saveWifi(c.script, c.args);
+		return true;
+	}
+	// OK to Flash from screen tag 2026-12-22-F on; older screen files send the byte FB instead (onRequest)
+	if (c.script == "flash5" && c.args.empty()) {
+		flashButton();
 		return true;
 	}
 	if (c.script == "setallmode") {

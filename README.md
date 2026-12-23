@@ -285,6 +285,7 @@ trunking.
 
 ### 2026-12-22
 * Screen support: the Flash page's **OK to Flash** button now loads the screen file on Pi-Star 5.
+* Screen support: **OK to Flash** also works with screen tag 2026-12-22-F, where the button runs `flash5.sh`.
 * Screen support: the flags on the call pages of screen tag 2026-12-22-B work (`getflag.sh`, answered from the
   package's `flags.txt`), and the Flash page shows the screen file's date.
 

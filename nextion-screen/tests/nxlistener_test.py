@@ -948,6 +948,11 @@ def main(binary):
             check('OK to Flash: the loader is started, nothing written over the page', (tap(b'\xfb'), presses()), ([], 1))
             check('OK to Flash: the FB 06 form', (tap(b'\xfb\x06'), presses()), ([], 2))
             check('OK to Flash: other requests with that byte are not it', (tap(b'\xfb\x01'), presses()), ([], 2))
+            command = b'sudo /home/pi-star/Scripts/flash5.sh'
+            check('OK to Flash: screen tag 2026-12-22-F runs flash5.sh', (tap(b'\xf0' + command), presses()), ([], 3))
+            check('OK to Flash: the same with a space after it', (tap(b'\xf0' + command + b' '), presses()), ([], 4))
+            check('OK to Flash: the menu script and arguments are not the button',
+                  (tap(b'\xf0sudo /home/pi-star/Scripts/flash5b.sh'), tap(b'\xf0' + command + b' --run'), presses()), ([], [], 4))
             flashes('echo "ERROR: no screen file. Press GIT Copy first"; exit 1')
             check('OK to Flash: why it did not start is shown', tap(b'\xfb'),
                   ['result02.txt="ERROR: no screen file. Press GIT Copy first"'])

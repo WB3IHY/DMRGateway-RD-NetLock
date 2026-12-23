@@ -284,6 +284,7 @@ trunking.
   start before NextionDriver is ready for it (seen on both restarts of one hotspot; once it recovered by itself).
 
 ### 2026-12-22
+* Screen support: the Flash page's **OK to Flash** button now loads the screen file on Pi-Star 5.
 * Screen support: the flags on the call pages of screen tag 2026-12-22-B work (`getflag.sh`, answered from the
   package's `flags.txt`), and the Flash page shows the screen file's date.
 

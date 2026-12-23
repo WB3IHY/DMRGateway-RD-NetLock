@@ -93,6 +93,9 @@ Where Pi-Star 5 differs:
 
 The listener runs Phil's `gitcopy.sh` unchanged (tag `Tagged-for-WB3IHY`, in `/home/pi-star/Scripts`), as root through
 `nxgitcopy.sh`, and shows its last line. `checkfortft.sh` is answered by the listener as the script in the package does.
+**OK to Flash** works as it looks: NextionDriver flashes on a Pi-4; on a Pi-5 the listener runs `nxbutton.sh`, which
+loads the downloaded file with `nxflash.sh` (USB or serial screen) and restarts the hotspot. If a load fails part way the
+screen has no buttons left: switch off and on, then use `screen-load` over SSH.
 `getflag.sh` (the flags on the call pages) is answered by the listener from the package's `flags.txt`.
 
 * After the `checkfortft.sh` answer the listener refreshes the page a second time: without it "Display Model" stays

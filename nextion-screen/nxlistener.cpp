@@ -47,6 +47,9 @@
  * The Flash page: gitcopy.sh is run through nxgitcopy.sh (-Z), in the background, and its last line shown when it ends.
  * checkfortft.sh is answered from the screen package's folder (-I), after a download that is still running.
  *
+ * The Flash page's "OK to Flash" button sends the request NextionDriver flashes on (the byte FB, or FB 06): the screen
+ * file GIT Copy downloaded is loaded through nxbutton.sh (-J). Its error, now or later (-j), is shown on the page.
+ *
  * getflag.sh (the flag on the call pages) is answered from flags.txt in the same folder.
  *
  * The top line (getDMRnetwork) is the network the gateway last published, but only while a process of that name (-g,
@@ -140,6 +143,8 @@ static std::string g_wifiCmd = "sudo -n /home/nextion-screen/nxwifi.sh";
 // The Flash page: GIT Copy runs Phil's gitcopy.sh through a root helper, and checkfortft looks in the folder it fills
 static std::string g_gitCmd = "sudo -n /home/nextion-screen/nxgitcopy.sh";
 static std::string g_spotDir = "/home/pi-star/TGIFSpot";
+static std::string g_flashCmd = "sudo -n /home/nextion-screen/nxbutton.sh";
+static std::string g_flashResult = "/run/nxflash.result";     // where a load that failed leaves its reason
 static std::string g_scanFallback = "/usr/sbin/iwlist wlan0 scanning";
 static int g_scanRetryMs = 4000;     // a scan takes a few seconds: the first read after it starts may hold only the connected network
 static std::vector<std::string> g_themes = {"/home/pi-star/TGIFSpot/ColorThemes.ini", "/etc/ColorThemes.ini"};
@@ -2131,8 +2136,58 @@ static void sendDue()
 		sendAnswer(field);
 }
 
+static std::atomic<bool> g_flashStarting(false);
+
+static void flashThread()
+{
+	std::string value = lastLine(g_flashCmd);
+	if (value.empty())
+		value = "ERROR: load did not start. Run Update";
+	say("flash button: %s", value.c_str());
+	if (value != "started")
+		showResult(2U, value);                 // the field checkfortft's answer is in
+	g_flashStarting = false;
+}
+
+static void flashButton()
+{
+	{
+		std::lock_guard<std::mutex> lock(g_gitLock);
+		if (g_gitRunning) {
+			say("flash button: a download is still running");
+			showResult(2U, "ERROR: download still running. Try again");
+			return;
+		}
+	}
+	if (g_flashStarting.exchange(true))
+		return;
+	std::thread(flashThread).detach();
+}
+
+// The reason a load started from the button failed, shown once: a file written within the last 2 minutes
+static void flashResultSeen()
+{
+	static time_t shown = 0;
+	static unsigned int ticks = 0;
+	if (ticks++ % 20U != 0U)                       // every 2 s
+		return;
+	struct stat st;
+	if (::stat(g_flashResult.c_str(), &st) != 0 || st.st_mtime == shown || ::time(nullptr) - st.st_mtime > 120)
+		return;
+	std::string why = field(fileLine(g_flashResult, 1U));
+	if (why.empty())
+		return;
+	shown = st.st_mtime;
+	say("flash button: %s", why.c_str());
+	showResult(2U, why);
+}
+
 static void onRequest(const unsigned char* data, int len)
 {
+	if ((len == 1 && data[0] == 0xFB) || (len == 2 && data[0] == 0xFB && data[1] == 0x06)) {
+		flashButton();
+		return;
+	}
 	if (len < 3 || (data[0] != 0xF1 && data[0] != 0xF0))
 		return;
 	std::string button((const char*)data + 1, (size_t)len - 1);
@@ -2643,6 +2698,8 @@ int main(int argc, char** argv)
 		else if (!::strcmp(argv[i], "-Y")) g_wifiCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-Z")) g_gitCmd = argv[i + 1];
 		else if (!::strcmp(argv[i], "-I")) g_spotDir = argv[i + 1];
+		else if (!::strcmp(argv[i], "-J")) g_flashCmd = argv[i + 1];
+		else if (!::strcmp(argv[i], "-j")) g_flashResult = argv[i + 1];
 		else if (!::strcmp(argv[i], "-R")) g_scanRetryMs = ::atoi(argv[i + 1]);
 		else { ::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
 	}
@@ -2706,6 +2763,7 @@ int main(int argc, char** argv)
 		::usleep(100000);
 		sendDue();
 		recover();
+		flashResultSeen();
 	}
 
 	::mosquitto_disconnect(g_mosq);

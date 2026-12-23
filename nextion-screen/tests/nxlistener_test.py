@@ -411,7 +411,7 @@ def main(binary):
     proc = subprocess.Popen([binary, '-g', 'fakegw', '-p', str(PORT), '-t', tmp + '/temp', '-d', tmp + '/ids', '-c', tmp + '/users', '-T', tmp + '/themes', '-H', tmp + '/host.ini', '-G', tmp + '/gateway.ini', '-D', tmp + '/display.ini', '-B', tmp + '/bin',
                              '-O', tmp + '/os-release', '-P', tmp + '/pistar-release', '-C', tmp + '/cpuinfo', '-M', tmp + '/meminfo', '-S', tmp + '/scan.sh', '-R', '300',
                              '-F', tmp + '/profiles.ini',
-                             '-L', tmp + '/mcp.ini', '-E', 'sh ' + tmp + '/fetch.sh', '-Y', tmp + '/wifi.sh', '-Z', 'sh ' + tmp + '/copy.sh', '-I', tmp + '/spot', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
+                             '-L', tmp + '/mcp.ini', '-E', 'sh ' + tmp + '/fetch.sh', '-Y', tmp + '/wifi.sh', '-Z', 'sh ' + tmp + '/copy.sh', '-I', tmp + '/spot', '-J', 'sh ' + tmp + '/flash.sh', '-j', tmp + '/flash.result', '-X', 'sh ' + tmp + '/apply.sh'], stdout=log, stderr=subprocess.STDOUT)
     try:
         got = [p for t, p in screen.read(3.5) if t == 'display/nextion-in']
         check('nothing is sent to the screen unprompted', [p for p in got if p in (b'MMDVM.status.val=24', b'click S0,1')], [])
@@ -930,6 +930,34 @@ def main(binary):
             def ran():
                 with open(tmp + '/copy.got') as f:
                     return f.read()
+
+            def flashes(body):
+                with open(tmp + '/flash.sh', 'w') as f:
+                    f.write('echo run >>%s/flash.got\n%s\n' % (tmp, body))
+                open(tmp + '/flash.got', 'w').close()
+
+            def presses():
+                with open(tmp + '/flash.got') as f:
+                    return f.read().count('run')
+
+            def tap(payload, wait=1.2):
+                pub.publish('display/nextion-out', payload)
+                return results(wait)
+
+            flashes('echo started')
+            check('OK to Flash: the loader is started, nothing written over the page', (tap(b'\xfb'), presses()), ([], 1))
+            check('OK to Flash: the FB 06 form', (tap(b'\xfb\x06'), presses()), ([], 2))
+            check('OK to Flash: other requests with that byte are not it', (tap(b'\xfb\x01'), presses()), ([], 2))
+            flashes('echo "ERROR: no screen file. Press GIT Copy first"; exit 1')
+            check('OK to Flash: why it did not start is shown', tap(b'\xfb'),
+                  ['result02.txt="ERROR: no screen file. Press GIT Copy first"'])
+            flashes('exit 1')
+            check('OK to Flash: nothing printed is an error on the screen', tap(b'\xfb'),
+                  ['result02.txt="ERROR: load did not start. Run Update"'])
+            with open(tmp + '/flash.result', 'w') as f:
+                f.write('ERROR: another program still has the port\n')
+            check('a load that failed later is shown, once', results(5), ['result02.txt="ERROR: another program still has the port"'])
+            os.remove(tmp + '/flash.result')
 
             ask(2, 'checkfortft.sh')
             got = [p for t, p in screen.read(1.5) if t == 'display/nextion-in']

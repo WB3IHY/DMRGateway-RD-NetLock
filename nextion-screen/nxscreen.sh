@@ -56,7 +56,7 @@ do_install() {
 		install -m 644 "$list" "$D/user.csv"
 		[ ! -f "$from/list.checked" ] || cp -p "$from/list.checked" "$D/list.checked"
 	fi
-	for f in nxwatch.sh nxlist.sh nxrules.sh nxapply.sh nxwifi.sh nxgitcopy.sh nxscreen.sh nextion-screen.init nextion-screen.cron; do
+	for f in nxwatch.sh nxlist.sh nxrules.sh nxapply.sh nxwifi.sh nxgitcopy.sh nxbutton.sh nxflash.sh nxload nxscreen.sh nextion-screen.init nextion-screen.cron; do
 		[ "$HERE" = "$D" ] || install -m 755 "$HERE/$f" "$D/$f"
 	done
 	if [ ! -d "$PERIODIC" ]; then

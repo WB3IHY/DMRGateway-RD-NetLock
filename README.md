@@ -264,6 +264,11 @@ trunking.
 
 ## Changes
 
+### 2026-12-23
+* New `install/install-screen.sh`: a short script that fetches the current `netlock-setup.sh` and installs screen
+  support on Pi-Star 5 (`sudo sh install-screen.sh`). It is meant to be handed out from another repository, so there
+  is nothing there to keep up to date. Its checks and download were tried on a PC, not on a Pi.
+
 ### 2026-12-21
 * `netlock-setup.sh` has `screen-load` and `screen-probe` (also items 5 and 6 of the screen menu), on Pi-Star 5 and
   Pi-Star 4. They fetch the screen loader into `/home/pi-star/nxflash` and run it.

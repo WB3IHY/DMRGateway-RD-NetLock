@@ -194,9 +194,8 @@ leave it on the screen). The screen asks for the line itself, every few minutes,
   [`nextion-screen/DIFFERENCES.md`](nextion-screen/DIFFERENCES.md).
 * Remove puts the display setting back and deletes what was added; the color file stays.
 
-Working so far: the main screen during and after DMR calls, the Last 8 Heard page and the detail page for one
-caller.
-Other modes are covered by simulated tests only.
+Tried on a Pi-5: the main and caller pages with real DMR, D-Star, System Fusion, NXDN and P25 calls, and the Last 8
+Heard page. D-Star, System Fusion, NXDN and P25 were network calls only; none has been tried received over the radio.
 
 ## Back up the SD card
 

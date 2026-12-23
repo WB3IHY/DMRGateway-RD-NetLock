@@ -96,6 +96,7 @@ The listener runs Phil's `gitcopy.sh` unchanged (tag `Tagged-for-WB3IHY`, in `/h
 **OK to Flash** works as it looks: NextionDriver flashes on a Pi-4; on a Pi-5 the listener runs `nxbutton.sh`, which
 loads the downloaded file with `nxflash.sh` (USB or serial screen) and restarts the hotspot. If a load fails part way the
 screen has no buttons left: switch off and on, then use `screen-load` over SSH.
+NextionDriver's progress messages ("I will write N blocks") are not shown on a Pi-5.
 `getflag.sh` (the flags on the call pages) is answered by the listener from the package's `flags.txt`.
 
 * After the `checkfortft.sh` answer the listener refreshes the page a second time: without it "Display Model" stays

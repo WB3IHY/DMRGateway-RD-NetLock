@@ -126,7 +126,8 @@ Tried on one Pi 4: after a real update the job put the saved gateway back at its
 ## TGIF Nextion screen
 
 For hotspots with the TGIF Nextion screen file, set up on the dashboard as a Nextion display with screen layout 3.
-Menu item 6 builds `nextion-screen/` on the hotspot and installs it in `/home/nextion-screen`. It can be used
+Menu item 6 builds `nextion-screen/` on the hotspot and installs it in `/home/nextion-screen`, and puts the
+screen loader in `/home/pi-star/nxflash`, where `flash5.sh` looks for it. It can be used
 with or without the gateway above; the screen's top line (network name) needs the gateway, and shows `NA|NA|NA` while no `DMRGateway`
 process is running (the gateway's last published network is kept by the broker, so a stopped gateway would otherwise
 leave it on the screen). The screen asks for the line itself, every few minutes, on returning to its main page.

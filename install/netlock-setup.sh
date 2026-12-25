@@ -1227,6 +1227,9 @@ screen_build() {
 Full log: $HOME_DIR/screen-build.log"; }
 	sh "$HOME_DIR/screen-build/nxscreen.sh" install "$HOME_DIR/screen-build" || die "screen support was not installed."
 	rm -rf "$HOME_DIR/screen-build"
+	put_loader || die "screen support is installed, but the screen loader could not be put in
+$(dirname "$HOME_DIR")/nxflash, so flash5.sh will not find it. To try again:
+  sudo sh netlock-setup.sh screen-probe"
 	if colors_are_on; then colors_writable "$(dirname "$HOME_DIR")/TGIFSpot/ColorThemes.ini"; fi
 	say "Checking that it runs..."
 	sleep 20
@@ -1307,12 +1310,12 @@ PS4REL=/etc/pistar-release
 TFT_DIRS=                                  # where to look for designs; empty: the usual places
 is_pi4() { [ ! -f "$OSREL" ] && [ -f "$PS4REL" ]; }
 
-# Put the loader where it stays: its failed-load marker must be there for the next try.
-fetch_loader() {
+# Put the loader where it stays: its failed-load marker must be there for the next try. Screen scripts (flash5.sh)
+# look for it there, so screen support puts it there too. Needs fetch_source first; returns 1 if it cannot.
+put_loader() {
 	home=$(dirname "$HOME_DIR")
 	dir="$home/nxflash"
-	fetch_source
-	[ -f "$WORK/src/nextion-screen/nxload" ] || die "the download has no screen loader in it"
+	[ -f "$WORK/src/nextion-screen/nxload" ] || return 1
 	closed=""
 	if is_pi4 && ! ( : >"$home/.netlock-write" ) 2>/dev/null; then     # its card is usually read-only
 		"${NL_MOUNT:-/bin/mount}" -o remount,rw "${NL_ROOT:-/}" || die "the card cannot be made writable"
@@ -1329,7 +1332,13 @@ fetch_loader() {
 		sync
 		"${NL_MOUNT:-/bin/mount}" -o remount,ro "${NL_ROOT:-/}" 2>/dev/null || say "The card stayed writable; a restart puts it back."
 	fi
-	[ -n "$ok" ] || die "the loader could not be copied to $dir"
+	[ -n "$ok" ]
+}
+
+fetch_loader() {
+	fetch_source
+	[ -f "$WORK/src/nextion-screen/nxload" ] || die "the download has no screen loader in it"
+	put_loader || die "the loader could not be copied to $dir"
 }
 
 # The design to load, on stdout: chosen from those on the hotspot, or typed.

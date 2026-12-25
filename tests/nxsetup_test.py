@@ -40,7 +40,9 @@ def setup(layout='3', version='20261028-RD'):
     d = tempfile.mkdtemp()
     os.makedirs(d + '/src/nextion-screen')
     for name, text in (('release', ''), ('version', version), ('did', ''), ('display.ini', 'ScreenLayout=%s\n' % layout),
-                       ('src/nextion-screen/Makefile', ''), ('src/nextion-screen/nxscreen.sh', NXSCREEN)):
+                       ('src/nextion-screen/Makefile', ''), ('src/nextion-screen/nxscreen.sh', NXSCREEN),
+                       ('src/nextion-screen/nxflash.sh', 'flash'), ('src/nextion-screen/nxload', 'load'),
+                       ('src/nextion-screen/nextion.py', 'py')):
         with open(os.path.join(d, name), 'w') as f:
             f.write(text)
     return d
@@ -56,6 +58,8 @@ d = setup()
 rc, err, did = run(d, 'main screen', 'y\n')
 check('install: builds and runs the screen installer', rc == 0 and 'make\n' in did and
       'nxscreen install %s/home/screen-build' % d in did and 'Done.' in err, err + did)
+check('install: screen loader put where flash5.sh looks', os.path.isdir(d + '/nxflash') and
+      sorted(os.listdir(d + '/nxflash')) == ['nextion.py', 'nxflash.sh', 'nxload'], err)
 check('install: compiler removed again', 'apk del .netlock-build' in did, did)
 check('install: build folder tidied', not os.path.exists(d + '/home/screen-build'))
 up = d + '/netlock-update.sh'
@@ -101,6 +105,12 @@ check('stock gateway: warned, and "no" changes nothing', rc != 0 and 'will not s
 d = setup(layout='0')
 rc, err, did = run(d, 'main screen', 'y\n')
 check('wrong screen layout: refused, nothing done', rc != 0 and 'nothing was changed' in err and did == '', err + did)
+
+d = setup()
+open(d + '/nxflash', 'w').close()              # something in the way of the folder
+rc, err, did = run(d, 'main screen', 'y\n')
+check('loader cannot be copied: says so, not "Done"', rc != 0 and 'flash5.sh will not find it' in err and
+      'Done.' not in err, err)
 
 d = setup()
 open(d + '/nobuild', 'w').close()

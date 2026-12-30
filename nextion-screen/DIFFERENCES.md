@@ -89,9 +89,9 @@ Where Pi-Star 5 differs:
   and password go to it down a pipe, never on a command line, and the log shows the password as `xxxx`.
 * The script's second try after a failed write, and its remounting of the card, are not copied.
 
-## Flash page: GIT Copy (`gitcopy.sh`, `checkfortft.sh`)
+## Flash page: GIT Copy and Update Scripts (`gitcopy.sh`, `update.sh`, `checkfortft.sh`)
 
-The listener runs Phil's `gitcopy.sh` unchanged (tag `Tagged-for-WB3IHY`, in `/home/pi-star/Scripts`), as root through
+The listener runs Phil's `gitcopy.sh` unchanged (from `/home/pi-star/Scripts`), as root through
 `nxgitcopy.sh`, and shows its last line. `checkfortft.sh` is answered by the listener as the script in the package does.
 **OK to Flash** works as it looks. The screen runs Phil's `flash5.sh` (screen tag `2026-12-22-F` on; before that it sent
 the byte `FB`, which NextionDriver flashes on itself). On a Pi-5 the listener takes either and runs `nxbutton.sh`, which
@@ -100,6 +100,9 @@ screen has no buttons left: switch off and on, then use `screen-load` over SSH.
 NextionDriver's progress messages ("I will write N blocks") are not shown on a Pi-5.
 `getflag.sh` (the flags on the call pages) is answered by the listener from the package's `flags.txt`.
 
+* **Update Scripts** sends a `wget` of Phil's `update.sh`. The listener does not run the screen's line: `nxgitcopy.sh
+  Scripts` downloads `update.sh` from the `main` branch and runs it, with the same 5 minute limit. If the download fails
+  the screen shows `ERROR: download failed` (on a Pi-4 it shows nothing). The installer runs the same step.
 * After the `checkfortft.sh` answer the listener refreshes the page a second time: without it "Display Model" stays
   blank and both GIT Copy buttons refuse.
 * The screen shows a `gitcopy.sh` result only briefly, or not at all, when an earlier `checkfortft.sh` text is there.

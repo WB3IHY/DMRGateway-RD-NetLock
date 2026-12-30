@@ -1025,6 +1025,16 @@ def main(binary):
                 ask(1, 'gitcopy.sh ' + name)
                 check('older name: ' + name, (results(1.2), ran()), (['result01.txt="ok"'], name + '\n'))
 
+            for line in ('wget -qO- github.com/TGIF-Network/Scripts/raw/main/update.sh|sh',
+                         "sudo sh -c 'wget -qO /tmp/tgif-update.sh https://raw.githubusercontent.com/TGIF-Network/Scripts/main/update.sh && sh /tmp/tgif-update.sh'"):
+                copier('echo "Scripts Directory Updated: 2026-12-30-A"')
+                ask(3, line)
+                check('Update Scripts: ' + line[:12], (results(1.2), ran()),
+                      (['result03.txt="Scripts Directory Updated: 2026-12-30-A"'], 'Scripts\n'))
+            copier('echo ran')
+            ask(3, 'wget -qO- github.com/Someone-Else/Scripts/raw/main/update.sh|sh')
+            check("another repo's update.sh is not taken", (results(1.2), ran()), ([], ''))
+
             copier('sleep 1.5\necho late')
             ask(1, 'gitcopy.sh NX4832K035 Upgrade')
             ask(9, 'getDMRnetwork.sh')

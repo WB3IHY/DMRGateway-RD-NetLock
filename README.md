@@ -265,6 +265,12 @@ trunking.
 
 ## Changes
 
+### 2026-12-30
+
+* Screen support: the Flash page's **Update Scripts** button works (screen tag `2026-12-30-C`).
+* Screen support: installing it now brings `/home/pi-star/Scripts` to the newest tagged release. Before, a hotspot
+  without the one-line installer could keep an old `gitcopy.sh` that downloaded untagged work.
+
 ### 2026-12-23
 * New `install/install-screen.sh`: a short script that fetches the current `netlock-setup.sh` and installs screen
   support on Pi-Star 5 (`sudo sh install-screen.sh`). It is meant to be handed out from another repository, so there

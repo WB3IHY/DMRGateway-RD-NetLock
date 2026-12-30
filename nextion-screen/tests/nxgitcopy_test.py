@@ -70,6 +70,16 @@ def main(shell):
     check('what it started is stopped too', state in ('', 'Z'), True)
     with open(t + '/rc.got') as f:
         check('crond started again', f.read(), 'crond start\n')
+    write('wget', '#!/bin/sh\necho "$6" >%s/url\nprintf \'#!/bin/sh\\necho "updated [$*]"\\n\' >"$5"\n' % t)
+    os.remove(t + '/gitcopy.sh')
+    check('Scripts: update.sh fetched and run without arguments, no gitcopy.sh needed',
+          run('Scripts', NX_WGET=t + '/wget'), ('updated []\n', 0))
+    with open(t + '/url') as f:
+        check('from the main branch', f.read(), 'https://raw.githubusercontent.com/TGIF-Network/Scripts/main/update.sh\n')
+    write('wget', '#!/bin/sh\nexit 4\n')
+    check('Scripts: download failed', run('Scripts', NX_WGET=t + '/wget'), ('ERROR: download failed\n', 1))
+    write('wget', '#!/bin/sh\necho "<html>" >"$5"\n')
+    check('Scripts: not a script, not run', run('Scripts', NX_WGET=t + '/wget'), ('ERROR: download failed\n', 1))
     print('%d failure(s)' % failures)
     return 1 if failures else 0
 

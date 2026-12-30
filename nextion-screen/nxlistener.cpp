@@ -46,6 +46,7 @@
  *
  * The Flash page: gitcopy.sh is run through nxgitcopy.sh (-Z), in the background, and its last line shown when it ends.
  * checkfortft.sh is answered from the screen package's folder (-I), after a download that is still running.
+ * Its Update Scripts button sends a wget of Phil's update.sh, not a script name: nxgitcopy.sh does the same as root.
  *
  * The Flash page's "OK to Flash" button sends the request NextionDriver flashes on (the byte FB, or FB 06): the screen
  * file GIT Copy downloaded is loaded through nxbutton.sh (-J). Its error, now or later (-j), is shown on the page.
@@ -1973,6 +1974,8 @@ static void startWeather(const std::string& args, unsigned int number)
 	std::thread(weatherThread, url, fahrenheit, place, g_pageAsks.load()).detach();
 }
 
+static void runCopy(const std::string& which, unsigned int number);
+
 static void startCopy(const std::string& args, unsigned int number)
 {
 	size_t at = args.find_first_not_of(' ');
@@ -1985,6 +1988,12 @@ static void startCopy(const std::string& args, unsigned int number)
 		showResult(number, "ERROR: not a download this knows");
 		return;
 	}
+	runCopy(which, number);
+}
+
+// One download at a time: GIT Copy and Update Scripts both change what is in /home/pi-star
+static void runCopy(const std::string& which, unsigned int number)
+{
 	{
 		std::lock_guard<std::mutex> lock(g_gitLock);
 		g_gitLeft = false;
@@ -2213,6 +2222,14 @@ static void onRequest(const unsigned char* data, int len)
 	if (number < 1 || number > 31)
 		return;
 	std::string text((const char*)data + 2, (size_t)len - 2);
+	// Update Scripts: matched on what it fetches, as the wording differs between screen file and notes. Nothing from
+	// the screen is run.
+	if (text.find("wget ") != std::string::npos && text.find("TGIF-Network/Scripts/") != std::string::npos &&
+			text.find("/update.sh") != std::string::npos) {
+		g_pageAsks++;
+		runCopy("Scripts", number);
+		return;
+	}
 	if (!parseCommand(text, parsed)) {
 		noteNotUnderstood(text);
 		return;

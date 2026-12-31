@@ -265,6 +265,12 @@ trunking.
 
 ## Changes
 
+### 2026-12-31
+* Screen loader: `nxflash.sh` asks the screen its model and refuses a file made for another one. Before, run by hand it
+  took every screen for a 3.5" and refused a 2.4" (NX3224K024).
+* Screen loader: after a failed load it prints the whole line to type, with full paths, for the loader that failed and
+  for the slower one. Tried with a simulated screen, not yet on a real one.
+
 ### 2026-12-30
 
 * Screen support: the Flash page's **Update Scripts** button works (screen tag `2026-12-30-C`).

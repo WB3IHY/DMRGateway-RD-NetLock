@@ -96,7 +96,8 @@ The listener runs Phil's `gitcopy.sh` unchanged (from `/home/pi-star/Scripts`), 
 **OK to Flash** works as it looks. The screen runs Phil's `flash5.sh` (screen tag `2026-12-22-F` on; before that it sent
 the byte `FB`, which NextionDriver flashes on itself). On a Pi-5 the listener takes either and runs `nxbutton.sh`, which
 loads the downloaded file with `nxflash.sh` (USB or serial screen) and restarts the hotspot. If a load fails part way the
-screen has no buttons left: switch off and on, then use `screen-load` over SSH.
+screen has no buttons left: switch off and on, then use `screen-load` over SSH. `nxflash.sh` asks the screen its model,
+refuses a file for another one, and after a failed load prints the whole line to type.
 NextionDriver's progress messages ("I will write N blocks") are not shown on a Pi-5.
 `getflag.sh` (the flags on the call pages) is answered by the listener from the package's `flags.txt`.
 

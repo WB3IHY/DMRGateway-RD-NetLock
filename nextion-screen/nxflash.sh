@@ -3,6 +3,8 @@
 #     sudo sh nxflash.sh NX4832K035.tft
 #     sudo sh nxflash.sh --nextion-py NX4832K035.tft   the slower loader of Pi-Star 4, if the first one fails
 #     sudo sh nxflash.sh --probe                        loads nothing, tests which speeds the screen takes
+# The screen is asked what model it is, and the file must be for that one: the model at the start of the file's name,
+# or NXF_MODEL=... when the name does not say.
 # The upload is done by nxload (nxload.cpp). nextion.py is the Pi-Star 4 script, unchanged; Python is installed for
 # it and removed again. It is used only when asked for.
 # Pi-Star 5: only the screen goes off. MMDVM-Display is frozen (not stopped, so Pi-Star MCP does not start another), the
@@ -38,7 +40,6 @@ PROC=${NXF_PROC:-/proc}
 LOG=${NXF_LOG:-/tmp/nxflash.log}
 LOCK=${NXF_LOCK:-/run/nxflash.lock}
 EVERY=${NXF_EVERY:-10}
-MODEL=${NXF_MODEL:-NX4832K035}
 LOADER=${NXF_LOADER:-$HERE/nxload}
 # kept on the card, not in /tmp: it must still be there after the hotspot was switched off
 MARK=${NXF_MARK:-$HERE/nxflash.failed}
@@ -57,11 +58,18 @@ file=
 if [ -n "$probe" ]; then
 	[ $# = 0 ] || die "give nothing after --probe"
 else
-	[ $# = 1 ] || die "give the design file: sudo sh nxflash.sh FILE.tft"
+	[ $# = 1 ] || die "give the design file: sudo sh $HERE/nxflash.sh /full/path/to/FILE.tft"
 	file=$1
 	case "$file" in *.tft) ;; *) die "$file is not a .tft file" ;; esac
 	[ -f "$file" ] || die "no file $file"
 	[ "$(wc -c <"$file")" -ge 100000 ] || die "$file is too small to be a screen design (a download that failed?)"
+fi
+want=${NXF_MODEL:-}
+full=
+if [ -n "$file" ]; then
+	base=${file##*/}
+	case "$base" in NX[0-9][0-9][0-9][0-9][A-Z][0-9][0-9][0-9]*) [ -n "$want" ] || want=$(printf %.10s "$base") ;; esac
+	case "$file" in /*) full=$file ;; *) full=$(cd "$(dirname "$file")" && pwd)/$base ;; esac
 fi
 if [ -n "$old" ]; then
 	[ -f "$HERE/nextion.py" ] || die "nextion.py must be in the same folder as this script"
@@ -86,7 +94,7 @@ port=
 slow=
 [ -n "$old" ] || [ -n "$probe" ] || [ ! -f "$MARK" ] || slow=1
 [ -z "$file" ] || say "Design: $file ($(wc -c <"$file") bytes)"
-say "Screen: $MODEL on $port"
+say "Screen port: $port"
 if [ -n "$probe" ]; then
 	say "The screen stops while its speeds are tested. Nothing is loaded."
 	[ "$OS" != 4 ] || say "The radio is off meanwhile."
@@ -156,6 +164,30 @@ port_busy() {
 	return 1
 }
 
+# a word of a command line, quoted if it has to be
+word() {
+	case "$1" in *[!A-Za-z0-9/._-]*) printf "'%s'" "$1" ;; *) printf %s "$1" ;; esac
+}
+# the whole line that loads this file, to be typed from any folder: $1 is --nextion-py or nothing
+again() {
+	printf '    sudo %ssh %s %s%s\n' "${NXF_MODEL:+NXF_MODEL=$NXF_MODEL }" "$(word "$HERE/nxflash.sh")" \
+		"${1:+$1 }" "$(word "$full")"
+}
+how_to_retry() {
+	say "1. Shut the hotspot down:"
+	if [ "$OS" = 4 ]; then say "    sudo shutdown -h now"; else say "    sudo poweroff"; fi
+	say "2. Unplug it for 10 seconds, plug it in again and log in with ssh."
+	say "3. Type this line:"
+	if [ -n "$old" ]; then
+		again --nextion-py
+		say "If it fails again, load the file from a microSD card put in the screen."
+	else
+		again ""
+		say "If that fails too, do 1 and 2 again, then type this one (a slower loader):"
+		again --nextion-py
+	fi
+}
+
 # Pi-Star 4: start again what was stopped, the last one stopped first
 start_again() {
 	back=
@@ -182,9 +214,8 @@ cleanup() {
 	rmdir "$LOCK" 2>/dev/null || true
 	if [ -n "$started" ] && [ -z "$ok" ]; then
 		say ""
-		say "The load did NOT finish. Switch the screen off and on (if it is powered by the hotspot, shut the"
-		say "hotspot down and unplug it), then run the same command again. Details: $LOG"
-		[ -n "$old" ] || say "The other loader, much slower, is: sudo sh nxflash.sh --nextion-py FILE.tft"
+		say "The load did NOT finish. Details: $LOG"
+		how_to_retry
 	fi
 	# last, so that the job and the listener are back first
 	if [ -n "$ok" ]; then
@@ -218,13 +249,41 @@ hold_display
 sleep 1
 ! port_busy || die "another program still has $port open; nothing was sent"
 
+# ask the screen what it is: nxload says so and, as no screen is an ASK, sends nothing
+model=
+if [ -z "$probe" ]; then
+	found=
+	if [ -x "$LOADER" ]; then
+		found=$("$LOADER" "$file" "$port" ASK 2>/dev/null | sed -n 's/^Screen: \([A-Z0-9]*\).* at .*/\1/p' | head -1) || found=
+	fi
+	if [ -z "$found" ]; then
+		# the old loader is for when nxload cannot: it checks the model itself
+		if [ -z "$old" ]; then
+			say "The screen did not answer. Nothing was sent."
+			how_to_retry
+			exit 1
+		fi
+		[ -n "$want" ] || die "the screen did not answer and the file name does not say what screen it is for"
+		model=$want
+	else
+		say "The screen says it is a $found."
+		[ -n "$want" ] || die "the file name does not say what screen it is for. If it is for a $found, type:
+    sudo NXF_MODEL=$found sh $(word "$HERE/nxflash.sh") $(word "$full")"
+		[ "$found" = "$want" ] || die "this file is for a $want, the screen is a $found: nothing was sent.
+Get the $found file, then load that one."
+		model=$found
+	fi
+fi
+
 if [ -n "$probe" ]; then
 	say "Testing the speeds. Progress is shown every $EVERY seconds."
 	set -- "$LOADER" --probe "$port"
 elif [ -n "$old" ]; then
-	set -- "$PY" -u "$HERE/nextion.py" "$file" "$port" "$MODEL"
+	set -- "$PY" -u "$HERE/nextion.py" "$file" "$port"
+	# nextion.py takes only T and K model names
+	case "$model" in NX[0-9][0-9][0-9][0-9][TK][0-9][0-9][0-9]) set -- "$@" "$model" ;; esac
 else
-	set -- "$LOADER" "$file" "$port" "$MODEL"
+	set -- "$LOADER" "$file" "$port" "$model"
 	[ -z "$slow" ] || set -- "$@" --baud 115200
 fi
 if [ -z "$probe" ]; then

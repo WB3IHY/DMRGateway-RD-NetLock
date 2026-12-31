@@ -25,8 +25,8 @@ SERVICES = ('pistar-watchdog.timer pistar-watchdog.service mmdvmhost.timer cron.
 INI4 = '[Nextion]\nPort=/dev/ttyNextionDriver\n\n[NextionDriver]\nSendUserDataMask=1\nPort=%s\nLogLevel=2\n'
 
 
-def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=False,
-        opts=(), mark=False, loader=True, os4=False, card_ro=False, ini=None):
+def run(answer='y', upload='exit 0', name='NX4832K035.tft', size=200000, port=None, busy=False,
+        opts=(), mark=False, loader=True, os4=False, card_ro=False, ini=None, screen='NX4832K035'):
     d = tempfile.mkdtemp()
     os.mkdir(d + '/bin')
     os.mkdir(d + '/app')
@@ -43,8 +43,10 @@ def run(answer='y', upload='exit 0', name='a.tft', size=200000, port=None, busy=
     # nxload: with no words it says how it is used, as the real one does
     if loader:
         stub(d + '/app/nxload', '[ $# = 0 ] && { echo "ERROR: use: nxload FILE.tft PORT"; exit 1; }\n'
+             '[ "$3" = ASK ] && { %s exit 1; }\n'
              'grep "^State" /proc/%d/status >%s/during; test -x %s/job && echo jobon >>%s/during\n'
-             'echo "nxload $*" >%s/args; echo "Sending 200000 bytes"; sleep 2; %s' % (display.pid, d, d, d, d, upload))
+             'echo "nxload $*" >%s/args; echo "Sending 200000 bytes"; sleep 2; %s' % ('echo "Screen: %s_011R at 115200 bauds";' % screen if screen else 'echo "ERROR: no screen answered";',
+                display.pid, d, d, d, d, upload))
     # the card the marker is on; "read-only" is a folder nothing can be made in, which the fake mount opens
     os.mkdir(d + '/card')
     if mark:
@@ -94,7 +96,7 @@ STEPS = lambda r: [c.split()[0] + ' ' + c.split()[-1] for c in r['calls'].splitl
 r = run()
 d = r['dir']
 check('success: exit 0, no marker', (r['rc'], r['mark']), (0, False))
-check('arguments to nxload', r['args'].split(), ['nxload', d + '/a.tft', d + '/port', 'NX4832K035'])
+check('arguments to nxload', r['args'].split(), ['nxload', d + '/NX4832K035.tft', d + '/port', 'NX4832K035'])
 check('during: display frozen, job off', ('T (stopped)' in r['during'], 'jobon' in r['during']), (True, False))
 check('after: display ended for a fresh start, job on, lock gone', (r['display_alive'], r['job_on'], r['lock']),
       (False, True, False))
@@ -111,7 +113,7 @@ r = run(mark=True, upload='exit 1')
 check('failing again: marker stays', r['mark'], True)
 r = run(opts=['--nextion-py'])
 d = r['dir']
-check('old loader when asked: arguments', r['args'].split()[1:], [d + '/app/nextion.py', d + '/a.tft', d + '/port', 'NX4832K035'])
+check('old loader when asked: arguments', r['args'].split()[1:], [d + '/app/nextion.py', d + '/NX4832K035.tft', d + '/port', 'NX4832K035'])
 check('old loader: Python added and removed', STEPS(r),
       ['apk update', 'apk py3-pyserial', 'rc status', 'rc stop', 'rc start', 'apk .nxflash', 'reboot after-restore'])
 r = run(opts=['--probe'])
@@ -164,5 +166,27 @@ r = run(opts=['--nextion-py'], **four)
 check('Pi-Star 4 old loader: nothing installed', ('apk' in r['calls'], 'nextion.py' in r['args']), (False, True))
 r = run(answer='n', **four)
 check('Pi-Star 4 answer no: nothing stopped', (r['calls'], r['up']), ('', sorted(SERVICES)))
+r = run(name='NX3224K024.tft', screen='NX3224K024')
+check('2.4 inch: model from the screen', (r['rc'], r['args'].split()[-1]), (0, 'NX3224K024'))
+r = run(screen='NX3224K024')
+check('file for another screen: both named, nothing sent, all put back',
+      (r['rc'], 'for a NX4832K035, the screen is a NX3224K024' in r['out'], r['args'], r['job_on'],
+       'rc nextion-screen start' in r['calls'], r['mark']), (1, True, '', True, True, False))
+r = run(name='a.tft')
+check('file name without a model: refused, the line to type given',
+      (r['rc'], 'sudo NXF_MODEL=NX4832K035 sh %s/app/nxflash.sh %s/a.tft' % (r['dir'], r['dir']) in r['out'], r['args']),
+      (1, True, ''))
+r = run(screen='')
+check('screen silent: nothing sent', (r['rc'], 'did not answer' in r['out'], r['args']), (1, True, ''))
+r = run(screen='', opts=['--nextion-py'])
+check('screen silent to nxload: old loader still tries', (r['rc'], r['args'].split()[-1]), (0, 'NX4832K035'))
+r = run(upload='exit 1')
+d = r['dir']
+line = '    sudo sh %s/app/nxflash.sh %%s%s/NX4832K035.tft\n' % (d, d)
+check('failure: both lines to type, with full paths', (line % '' in r['out'], line % '--nextion-py ' in r['out']),
+      (True, True))
+r = run(upload='exit 1', opts=['--nextion-py'])
+check('old loader failure: no new loader suggested',
+      ('--nextion-py ' + r['dir'] in r['out'], 'microSD' in r['out'], 'slower loader' in r['out']), (True, True, False))
 print('%d failure(s)' % failures)
 sys.exit(1 if failures else 0)

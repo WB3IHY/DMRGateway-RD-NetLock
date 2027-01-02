@@ -265,6 +265,10 @@ trunking.
 
 ## Changes
 
+### 2027-01-02
+* Screen support: the Local Weather page now fills in when a call comes in while the forecast is being fetched.
+  Before, it stayed empty until Reload was pressed.
+
 ### 2026-12-31
 * Screen loader: `nxflash.sh` asks the screen its model and refuses a file made for another one. Before, run by hand it
   took every screen for a 3.5" and refused a 2.4" (NX3224K024).

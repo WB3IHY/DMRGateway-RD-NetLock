@@ -1908,7 +1908,7 @@ static void weatherThread(std::string url, bool fahrenheit, std::string place, u
 		number = g_wxNumber;
 		g_wxRunning = false;
 	}
-	if (g_pageAsks != asks || g_callPage) {          // the page was left: its field numbers mean something else now
+	if (g_pageAsks != asks) {     // left (a call alone is not leaving): the field numbers mean something else now
 		say("getweather: the page was left, answer kept for next time");
 		return;
 	}

@@ -1083,6 +1083,15 @@ def main(binary):
             pub.publish('display/nextion-out', request(9, 'getDMRnetwork.sh'))
             check('getweather: the page was left while fetching, nothing is written to it',
                   [p for t, p in screen.read(3.5) if p.startswith(b'result01')], [])
+            def hostmode(name):
+                pub.publish('host/json', '{"MMDVM":{"mode":"%s"}}' % name)
+
+            fetcher('sleep 2\nexit 1')
+            pub.publish('display/nextion-out', request(1, 'getweather.sh'))
+            hostmode('DMR')
+            check('getweather: a call while fetching does not stop the answer',
+                  [p for t, p in screen.read(3.5) if p.startswith(b'result01')] != [], True)
+            hostmode('idle')
             fetcher('exit 1')
             check('getweather: no answer and nothing kept', weather(), said('NA|NA|Weather not available'))
             fetcher('cat %s/forecast.json' % tmp)
